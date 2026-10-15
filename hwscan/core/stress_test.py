@@ -35,6 +35,10 @@ class StressTestEngine:
         self._gpu_errors = 0
         self._gpu_tested_mb = 0
         self._gpu_backend = "None"
+        self.CRITICAL_TEMP_CEILING_C = 96.0
+        self.MAX_OVERHEAT_TICKS = 3
+        self._overheat_ticks = 0
+        self._emergency_thermal_aborted = False
 
     @property
     def is_running(self) -> bool:
@@ -167,6 +171,8 @@ class StressTestEngine:
         self._gpu_errors = 0
         self._gpu_tested_mb = 0
         self._gpu_backend = "None"
+        self._overheat_ticks = 0
+        self._emergency_thermal_aborted = False
 
         master_thread = threading.Thread(
             target=self._run_master,
@@ -445,6 +451,15 @@ class StressTestEngine:
             freq = psutil.cpu_freq()
             curr_freq_mhz = freq.current if freq else 0.0
 
+            # Emergency Thermal Watchdog
+            if gpu_temp is not None and gpu_temp >= self.CRITICAL_TEMP_CEILING_C:
+                self._overheat_ticks += 1
+                if self._overheat_ticks >= self.MAX_OVERHEAT_TICKS:
+                    self._emergency_thermal_aborted = True
+                    break
+            else:
+                self._overheat_ticks = 0
+
             telemetry = {
                 "elapsed": round(elapsed, 1),
                 "duration": duration,
@@ -462,6 +477,7 @@ class StressTestEngine:
                 "ram_errors": self._ram_errors,
                 "disk_write_speed": self._disk_write_speed,
                 "disk_read_speed": self._disk_read_speed,
+                "thermal_emergency_aborted": self._emergency_thermal_aborted,
                 "is_running": True
             }
 
@@ -473,7 +489,12 @@ class StressTestEngine:
         self._is_running = False
 
         total_elapsed = round(time.time() - start_time, 1)
-        stability_passed = (self._ram_errors == 0 and self._gpu_errors == 0)
+        stability_passed = (self._ram_errors == 0 and self._gpu_errors == 0 and not self._emergency_thermal_aborted)
+        if self._emergency_thermal_aborted:
+            status_text = f"ABORTED (THERMAL TRIPWIRE: Exceeded {self.CRITICAL_TEMP_CEILING_C}°C)"
+        else:
+            status_text = "PASSED (STABLE)" if stability_passed else f"FAILED (RAM: {self._ram_errors}, GPU: {self._gpu_errors})"
+
         final_summary = {
             "total_elapsed": total_elapsed,
             "peak_cpu_load": round(peak_cpu_load, 1),
@@ -484,7 +505,8 @@ class StressTestEngine:
             "gpu_backend": self._gpu_backend,
             "disk_write_speed": self._disk_write_speed,
             "disk_read_speed": self._disk_read_speed,
-            "stability_status": "PASSED (STABLE)" if stability_passed else f"FAILED (RAM: {self._ram_errors}, GPU: {self._gpu_errors})",
+            "thermal_emergency_aborted": self._emergency_thermal_aborted,
+            "stability_status": status_text,
             "is_running": False
         }
 
