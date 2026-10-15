@@ -13,28 +13,38 @@ def run_command(cmd: Union[str, List[str]], timeout: int = 10, shell: Optional[b
     if shell is None:
         shell = isinstance(cmd, str)
 
+    kwargs = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "shell": shell,
+        "timeout": timeout,
+        "encoding": "utf-8",
+        "errors": "replace"
+    }
+    if sys.platform == "win32" and hasattr(subprocess, "CREATE_NO_WINDOW"):
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+
     try:
-        proc = subprocess.run(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            shell=shell,
-            timeout=timeout,
-            encoding="utf-8",
-            errors="replace"
-        )
+        proc = subprocess.run(cmd, **kwargs)
         return proc.stdout.strip()
     except (subprocess.TimeoutExpired, subprocess.SubprocessError, FileNotFoundError, PermissionError):
         return ""
 
 
 def run_powershell_json(script: str, timeout: int = 15) -> str:
-    """Execute a PowerShell command returning JSON."""
+    """Execute a PowerShell command returning JSON safely without shell invocation."""
     if sys.platform != "win32":
         return ""
-    full_cmd = f"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"{script} | ConvertTo-Json -Depth 4 -Compress\""
-    return run_command(full_cmd, timeout=timeout, shell=True)
+    cmd = [
+        "powershell.exe",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy", "Bypass",
+        "-Command",
+        f"{script} | ConvertTo-Json -Depth 4 -Compress"
+    ]
+    return run_command(cmd, timeout=timeout, shell=False)
 
 
 def format_bytes(bytes_value: Optional[Union[int, float]]) -> str:

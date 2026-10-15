@@ -4,6 +4,7 @@ import os
 import sys
 import json
 import socket
+from typing import Optional, Dict, List, Any
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
@@ -358,25 +359,94 @@ PORTAL_HTML = """<!DOCTYPE html>
 """
 
 
+import time
+import secrets
+from collections import defaultdict
+
+# IP-based sliding window rate limiter: client_ip -> list of timestamps
+_RATE_LIMITS: Dict[str, List[float]] = defaultdict(list)
+RATE_LIMIT_WINDOW = 60.0  # seconds
+RATE_LIMIT_MAX = 60       # requests per window
+
+
 class HardwareServerHandler(BaseHTTPRequestHandler):
-    """HTTP Request Handler for Hardware Gauntlet Web UI & API."""
+    """Secure HTTP Request Handler for Hardware Gauntlet Web UI & API."""
 
     engine = HardwareScannerEngine()
     html_reporter = HTMLReporter()
     json_reporter = JSONReporter()
+    auth_token: Optional[str] = None
+
+    def _check_rate_limit(self) -> bool:
+        client_ip = self.client_address[0]
+        now = time.time()
+        timestamps = _RATE_LIMITS[client_ip]
+        # Prune old timestamps
+        _RATE_LIMITS[client_ip] = [t for t in timestamps if now - t < RATE_LIMIT_WINDOW]
+        if len(_RATE_LIMITS[client_ip]) >= RATE_LIMIT_MAX:
+            return False
+        _RATE_LIMITS[client_ip].append(now)
+        return True
+
+    def _send_security_headers(self, content_type: str = "text/html; charset=utf-8"):
+        self.send_header("Content-Type", content_type)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", "default-src 'self' 'unsafe-inline'; img-src 'self' data:;")
+        self.send_header("Referrer-Policy", "no-referrer")
+        
+        # Safe CORS: only allow matching loopback origins
+        origin = self.headers.get("Origin", "")
+        allowed = (
+            f"http://127.0.0.1:{self.server.server_port}",
+            f"http://localhost:{self.server.server_port}"
+        )
+        if origin in allowed:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+
+    def _is_authorized(self, parsed_url) -> bool:
+        if not self.auth_token:
+            return True
+        # Check Authorization header: Bearer <token>
+        auth_hdr = self.headers.get("Authorization", "")
+        if auth_hdr.startswith("Bearer "):
+            token = auth_hdr[7:].strip()
+            if secrets.compare_digest(token, self.auth_token):
+                return True
+        # Check query parameter ?token=<token>
+        query = parse_qs(parsed_url.query)
+        q_token = query.get("token", [""])[0]
+        if q_token and secrets.compare_digest(q_token, self.auth_token):
+            return True
+        return False
 
     def do_GET(self):
+        if not self._check_rate_limit():
+            self.send_response(429)
+            self._send_security_headers("application/json; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(b'{"error": "Too Many Requests - Rate limit exceeded"}')
+            return
+
         parsed = urlparse(self.path)
         path = parsed.path
 
         if path in ("/", "/index.html"):
-            self._handle_home()
-        elif path == "/api/scan":
-            self._handle_api_scan()
-        elif path == "/export/html":
-            self._handle_export_html()
-        elif path == "/export/json":
-            self._handle_export_json()
+            self._handle_home(parsed)
+        elif path in ("/api/scan", "/export/html", "/export/json"):
+            if not self._is_authorized(parsed):
+                self.send_response(401)
+                self._send_security_headers("application/json; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(b'{"error": "Unauthorized. Provide valid Authorization header or ?token=..."}')
+                return
+            if path == "/api/scan":
+                self._handle_api_scan()
+            elif path == "/export/html":
+                self._handle_export_html()
+            elif path == "/export/json":
+                self._handle_export_json()
         elif path == "/install.ps1":
             self._handle_install_ps1()
         elif path == "/install.sh":
@@ -384,7 +454,7 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
         else:
             self.send_error(404, "Endpoint Not Found")
 
-    def _handle_home(self):
+    def _handle_home(self, parsed_url):
         report = self.engine.run_full_scan()
         html = PORTAL_HTML
         html = html.replace("{{HOSTNAME}}", report.system.hostname)
@@ -397,8 +467,13 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
         sec_str = "Secure Boot OK" if report.security.secure_boot else "Standard"
         html = html.replace("{{SECURITY_INFO}}", sec_str)
 
+        # Token pass-through if configured
+        if self.auth_token:
+            token_script = f'<script>window.AUTH_TOKEN = "{self.auth_token}";</script>'
+            html = html.replace("</head>", f"{token_script}\n</head>")
+
         self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self._send_security_headers("text/html; charset=utf-8")
         self.end_headers()
         self.wfile.write(html.encode("utf-8"))
 
@@ -406,8 +481,7 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
         report = self.engine.run_full_scan()
         data = self.json_reporter.to_json(report)
         self.send_response(200)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self._send_security_headers("application/json; charset=utf-8")
         self.end_headers()
         self.wfile.write(data.encode("utf-8"))
 
@@ -415,7 +489,7 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
         report = self.engine.run_full_scan()
         html = self.html_reporter.to_html(report)
         self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self._send_security_headers("text/html; charset=utf-8")
         self.send_header("Content-Disposition", f"attachment; filename=hardware-report-{report.system.hostname}.html")
         self.end_headers()
         self.wfile.write(html.encode("utf-8"))
@@ -424,7 +498,7 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
         report = self.engine.run_full_scan()
         data = self.json_reporter.to_json(report)
         self.send_response(200)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self._send_security_headers("application/json; charset=utf-8")
         self.send_header("Content-Disposition", f"attachment; filename=hardware-report-{report.system.hostname}.json")
         self.end_headers()
         self.wfile.write(data.encode("utf-8"))
@@ -443,7 +517,7 @@ if (Get-Command python -ErrorAction SilentlyContinue) {
 }
 """
         self.send_response(200)
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self._send_security_headers("text/plain; charset=utf-8")
         self.end_headers()
         self.wfile.write(script.encode("utf-8"))
 
@@ -461,15 +535,28 @@ else
 fi
 """
         self.send_response(200)
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self._send_security_headers("text/plain; charset=utf-8")
         self.end_headers()
         self.wfile.write(script.encode("utf-8"))
 
 
-def start_server(host: str = "0.0.0.0", port: int = 8080) -> None:
+def start_server(
+    host: str = "127.0.0.1",
+    port: int = 8080,
+    auth_token: Optional[str] = None,
+    require_auth: bool = False
+) -> None:
     """Start the Hardware Gauntlet web portal and API server."""
+    if require_auth and not auth_token:
+        auth_token = secrets.token_hex(16)
+
+    HardwareServerHandler.auth_token = auth_token
+
     server = HTTPServer((host, port), HardwareServerHandler)
-    print(f"[*] Hardware Gauntlet Web Portal running at http://{host}:{port}/")
+    token_url_suffix = f"?token={auth_token}" if auth_token else ""
+    print(f"[*] Hardware Gauntlet Web Portal running at http://{host}:{port}/{token_url_suffix}")
+    if auth_token:
+        print(f"[*] Security Token: {auth_token}")
     print(f"[*] View live dashboard and OS downloads in your browser.")
     try:
         server.serve_forever()

@@ -148,19 +148,27 @@ class CSVReporter:
 
         return rows
 
-    def to_csv(self, report: HardwareReport) -> str:
+    def to_csv(self, report: HardwareReport, anonymize: bool = False) -> str:
         """Convert HardwareReport to CSV string."""
+        rep = report
+        if anonymize:
+            from hwscan.core.anonymizer import anonymize_report
+            rep = anonymize_report(report)
         output = io.StringIO()
         writer = csv.writer(output, lineterminator="\n")
         writer.writerow(self.HEADERS)
-        for row in self.to_rows(report):
+        for row in self.to_rows(rep):
             writer.writerow(row)
         return output.getvalue()
 
-    def write_file(self, report: HardwareReport, filepath: str) -> None:
+    def write_file(self, report: HardwareReport, filepath: str, anonymize: bool = False) -> None:
         """Write HardwareReport directly to a CSV file."""
+        rep = report
+        if anonymize:
+            from hwscan.core.anonymizer import anonymize_report
+            rep = anonymize_report(report)
         with open(filepath, "w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f, lineterminator="\n")
             writer.writerow(self.HEADERS)
-            for row in self.to_rows(report):
+            for row in self.to_rows(rep):
                 writer.writerow(row)

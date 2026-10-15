@@ -105,8 +105,21 @@ def main():
     parser.add_argument(
         "--host",
         type=str,
-        default="0.0.0.0",
-        help="Host address for the web server (default: 0.0.0.0)"
+        default="127.0.0.1",
+        help="Host address for the web server (default: 127.0.0.1; use 0.0.0.0 for LAN access)"
+    )
+
+    parser.add_argument(
+        "--token",
+        type=str,
+        default=None,
+        help="Security authorization token for the embedded web portal API"
+    )
+
+    parser.add_argument(
+        "--anonymize",
+        action="store_true",
+        help="Sanitize and redact sensitive PII (hostnames, MAC addresses, private paths) in diagnostic exports"
     )
 
     parser.add_argument(
@@ -195,7 +208,7 @@ def main():
     # Web Server Mode
     if args.web:
         from hwscan.web.server import start_server
-        start_server(host=args.host, port=args.port)
+        start_server(host=args.host, port=args.port, auth_token=args.token)
         return
 
     # Desktop GUI Mode:
@@ -222,41 +235,42 @@ def main():
 
     # Output exports
     handled_output = False
+    anon = getattr(args, "anonymize", False)
 
     if args.json:
         reporter = JSONReporter()
         if args.json == "-":
-            print(reporter.to_json(report))
+            print(reporter.to_json(report, anonymize=anon))
         else:
-            reporter.write_file(report, args.json)
+            reporter.write_file(report, args.json, anonymize=anon)
             print(f"[✓] JSON report saved to: {args.json}")
         handled_output = True
 
     if args.html:
         reporter = HTMLReporter()
-        reporter.write_file(report, args.html)
+        reporter.write_file(report, args.html, anonymize=anon)
         print(f"[✓] Interactive HTML report generated: {args.html}")
         handled_output = True
 
     if args.markdown:
         reporter = MarkdownReporter()
-        reporter.write_file(report, args.markdown)
+        reporter.write_file(report, args.markdown, anonymize=anon)
         print(f"[✓] Markdown report generated: {args.markdown}")
         handled_output = True
 
     if args.csv:
         reporter = CSVReporter()
         if args.csv == "-":
-            print(reporter.to_csv(report))
+            print(reporter.to_csv(report, anonymize=anon))
         else:
-            reporter.write_file(report, args.csv)
+            reporter.write_file(report, args.csv, anonymize=anon)
             print(f"[✓] CSV report saved to: {args.csv}")
         handled_output = True
 
     if args.bundle:
         from hwscan.reporters.bundle import DiagnosticBundleReporter
         reporter = DiagnosticBundleReporter()
-        bundle_file = reporter.create_bundle(report, output_zip=args.bundle)
+        bundle_file = reporter.create_bundle(report, output_zip=args.bundle, anonymize=anon)
         print(f"[✓] Complete diagnostic bundle archive generated: {bundle_file}")
         handled_output = True
 

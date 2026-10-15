@@ -46,9 +46,13 @@ class HTMLReporter:
         </svg>
         """
 
-    def to_html(self, report: HardwareReport) -> str:
-        report_json = json.dumps(report.to_dict(), indent=2, default=str)
-        score = report.health_score
+    def to_html(self, report: HardwareReport, anonymize: bool = False) -> str:
+        rep = report
+        if anonymize:
+            from hwscan.core.anonymizer import anonymize_report
+            rep = anonymize_report(report)
+        report_json = json.dumps(rep.to_dict(), indent=2, default=str)
+        score = rep.health_score
         svg_dial = self._generate_svg_dial(score, "HEALTH SCORE")
 
         part_rows = ""
@@ -541,6 +545,6 @@ class HTMLReporter:
 </body>
 </html>"""
 
-    def write_file(self, report: HardwareReport, filepath: str) -> None:
+    def write_file(self, report: HardwareReport, filepath: str, anonymize: bool = False) -> None:
         with open(filepath, "w", encoding="utf-8") as f:
-            f.write(self.to_html(report))
+            f.write(self.to_html(report, anonymize=anonymize))

@@ -113,12 +113,18 @@ class DiagnosticBundleReporter:
     def create_bundle(
         self,
         report: HardwareReport,
-        output_zip: Optional[str] = None
+        output_zip: Optional[str] = None,
+        anonymize: bool = False
     ) -> str:
         """Create a complete diagnostic bundle ZIP archive and return its path."""
+        rep = report
+        if anonymize:
+            from hwscan.core.anonymizer import anonymize_report
+            rep = anonymize_report(report)
+
         if not output_zip:
             ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-            hname = report.system.hostname or "Host"
+            hname = rep.system.hostname or "Host"
             output_zip = f"HardwareGauntlet_Bundle_{hname}_{ts}.zip"
 
         output_zip = os.path.abspath(output_zip)
@@ -126,10 +132,10 @@ class DiagnosticBundleReporter:
         if parent_dir and not os.path.exists(parent_dir):
             os.makedirs(parent_dir, exist_ok=True)
 
-        json_str = self.json_reporter.to_json(report)
-        html_str = self.html_reporter.to_html(report)
-        csv_str = self.csv_reporter.to_csv(report)
-        summary_txt = self.generate_summary_text(report)
+        json_str = self.json_reporter.to_json(rep)
+        html_str = self.html_reporter.to_html(rep)
+        csv_str = self.csv_reporter.to_csv(rep)
+        summary_txt = self.generate_summary_text(rep)
         env_meta = json.dumps(self.generate_environment_metadata(), indent=2)
 
         with zipfile.ZipFile(output_zip, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:

@@ -50,15 +50,32 @@ class ChannelManifest:
         )
 
 
+def get_secure_app_data_dir() -> str:
+    """Return user-scoped secure application data directory protected by OS permissions."""
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~\\AppData\\Local")
+    elif sys.platform == "darwin":
+        base = os.path.expanduser("~/Library/Application Support")
+    else:
+        base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    app_dir = os.path.join(base, "HardwareGauntlet")
+    os.makedirs(app_dir, exist_ok=True)
+    return app_dir
+
+
 def get_base_directory() -> str:
     """Return the runtime directory where the executable or source resides."""
     if getattr(sys, "frozen", False):
-        return os.path.dirname(os.path.abspath(sys.executable))
+        return get_secure_app_data_dir()
     return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 def get_patch_directory(base_dir: Optional[str] = None) -> str:
-    """Return the path to the active hot-patch directory."""
+    """Return the path to the active hot-patch directory.
+    
+    Hardened against local directory poisoning: Uses user-scoped appdata
+    in production binaries, never untrusted current working directory.
+    """
     root = base_dir or get_base_directory()
     return os.path.join(root, "patches")
 
