@@ -2,7 +2,7 @@
 
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import List, Tuple
+from typing import List, Tuple, Optional
 
 from hwscan.core.models import (
     HardwareReport, HealthWarning, SystemInfo, CPUInfo,
@@ -24,7 +24,11 @@ from hwscan.scanners.security import SecurityScanner
 class HardwareScannerEngine:
     """Coordinates all component scanners and produces comprehensive HardwareReport."""
 
-    def __init__(self):
+    def __init__(self, cache_ttl: float = 10.0):
+        self.cache_ttl = cache_ttl
+        self._cached_report: Optional[HardwareReport] = None
+        self._last_scan_time: float = 0.0
+
         self.system_scanner = SystemScanner()
         self.cpu_scanner = CPUScanner()
         self.memory_scanner = MemoryScanner()
@@ -36,8 +40,17 @@ class HardwareScannerEngine:
         self.peripheral_scanner = PeripheralScanner()
         self.security_scanner = SecurityScanner()
 
-    def run_full_scan(self) -> HardwareReport:
-        """Run all scanners concurrently in parallel threads, evaluate health, and return final report."""
+    def run_full_scan(self, force: bool = False, ttl_seconds: Optional[float] = None) -> HardwareReport:
+        """Run all scanners concurrently in parallel threads, evaluate health, and return final report.
+        
+        If force is False and a cached report was generated within cache_ttl (or ttl_seconds),
+        returns the cached report to prevent redundant hardware and shell queries.
+        """
+        now = time.time()
+        effective_ttl = ttl_seconds if ttl_seconds is not None else self.cache_ttl
+        if not force and self._cached_report is not None and (now - self._last_scan_time) < effective_ttl:
+            return self._cached_report
+
         t0 = time.time()
 
         with ThreadPoolExecutor(max_workers=8) as executor:
@@ -69,7 +82,7 @@ class HardwareScannerEngine:
 
         duration = round(time.time() - t0, 3)
 
-        return HardwareReport(
+        report = HardwareReport(
             system=system,
             cpu=cpu,
             memory=memory,
@@ -84,6 +97,10 @@ class HardwareScannerEngine:
             warnings=warnings,
             scan_duration_seconds=duration
         )
+
+        self._cached_report = report
+        self._last_scan_time = time.time()
+        return report
 
     def _evaluate_health(
         self, system, cpu, memory, storage, security, battery

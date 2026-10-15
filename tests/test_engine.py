@@ -22,6 +22,19 @@ class TestEngine(unittest.TestCase):
         self.assertGreater(report.memory.total_bytes, 0)
         self.assertGreater(len(report.storage.partitions), 0)
 
+    def test_run_full_scan_caching(self):
+        engine = HardwareScannerEngine(cache_ttl=5.0)
+        rep1 = engine.run_full_scan()
+        self.assertIsNotNone(rep1)
+
+        # Immediate follow-up should hit cache in < 0.01 seconds
+        rep2 = engine.run_full_scan()
+        self.assertIs(rep1, rep2)
+
+        # Force bypasses cache
+        rep3 = engine.run_full_scan(force=True)
+        self.assertIsNotNone(rep3)
+
 
 if __name__ == "__main__":
     unittest.main()
