@@ -123,6 +123,18 @@ def main():
     )
 
     parser.add_argument(
+        "--purge-data",
+        action="store_true",
+        help="Right to Erasure: purge all local settings, crash dumps, and update manifests from disk"
+    )
+
+    parser.add_argument(
+        "--privacy",
+        action="store_true",
+        help="Display the official Hardware Gauntlet Privacy & Local Data Guarantee"
+    )
+
+    parser.add_argument(
         "--health",
         action="store_true",
         help="Check health score only and exit with code 0 (passed) or 1 (critical warnings)"
@@ -154,6 +166,20 @@ def main():
     )
 
     args = parser.parse_args()
+
+    if args.privacy:
+        from hwscan.core.privacy import get_privacy_statement
+        print(get_privacy_statement())
+        return
+
+    if args.purge_data:
+        from hwscan.core.privacy import purge_local_data
+        res = purge_local_data()
+        if res["success"]:
+            print(f"[✓] Data purged successfully. Removed {res['purged_count']} items from {res['directory']}.")
+        else:
+            print(f"[!] Warning: Failed to purge some items: {res['error']}")
+        return
 
     if args.ephemeral:
         from hwscan.core.user_settings import set_ephemeral_mode
