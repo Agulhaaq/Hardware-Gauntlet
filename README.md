@@ -253,6 +253,48 @@ When you push a git tag (e.g., `v1.0.0`):
 
 ---
 
+## ⏱️ 15-Minute Developer Quickstart
+
+Get a local development environment running in under 5 minutes:
+
+```bash
+# 1. Clone the repository
+git clone https://github.com/Agulhaaq/Hardware-Gauntlet.git
+cd Hardware-Gauntlet
+
+# 2. Create and activate a clean virtual environment
+python -m venv .venv
+# On Windows:
+.venv\Scripts\activate
+# On Linux / macOS:
+source .venv/bin/activate
+
+# 3. Install in editable development mode with test dependencies
+pip install -e .
+pip install pytest
+
+# 4. Run the automated test suite
+pytest
+
+# 5. Launch the application
+python -m hwscan
+```
+
+---
+
+## 🔒 Privacy, Security & Compliance
+
+Hardware Gauntlet is engineered strictly for **privacy and zero data footprint**:
+- **100% Local Execution**: Operates with zero network calls, tracking pixels, or cloud analytics.
+- **GDPR / CCPA / POPIA Compliant**: Does not store or process personal identification data.
+- **PII Anonymization**: The `--anonymize` flag and UI toggle mask hostnames, MAC addresses, drive serials, and private user paths.
+- **Right to Erasure**: Run `hwscan --purge-data` to instantly purge all stored preferences, crash logs, and patch manifests.
+- **Ephemeral Mode**: Run `hwscan --ephemeral` for 100% in-memory execution with zero disk writes.
+- **Loopback Web Security**: Embedded portal binds strictly to `127.0.0.1` with rate limiting, CSP, frame denial, and optional `--token` bearer auth.
+
+---
+
 ## 📄 License
 
 MIT License. Free to use, modify, and distribute for personal and commercial purposes.
+
