@@ -4,6 +4,11 @@ import os
 import sys
 import json
 import socket
+import time
+import secrets
+import html as html_lib
+import re
+from collections import defaultdict
 from typing import Optional, Dict, List, Any
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
@@ -359,10 +364,6 @@ PORTAL_HTML = """<!DOCTYPE html>
 """
 
 
-import time
-import secrets
-from collections import defaultdict
-
 # IP-based sliding window rate limiter: client_ip -> list of timestamps
 _RATE_LIMITS: Dict[str, List[float]] = defaultdict(list)
 RATE_LIMIT_WINDOW = 60.0  # seconds
@@ -433,6 +434,12 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
         path = parsed.path
 
         if path in ("/", "/index.html"):
+            if not self._is_authorized(parsed):
+                self.send_response(401)
+                self._send_security_headers("text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(b"<!DOCTYPE html><html><body><h1>401 Unauthorized</h1><p>Authentication token required. Provide ?token=... or Authorization: Bearer ... header.</p></body></html>")
+                return
             self._handle_home(parsed)
         elif path in ("/api/scan", "/export/html", "/export/json"):
             if not self._is_authorized(parsed):
@@ -457,19 +464,19 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
     def _handle_home(self, parsed_url):
         report = self.engine.run_full_scan()
         html = PORTAL_HTML
-        html = html.replace("{{HOSTNAME}}", report.system.hostname)
-        html = html.replace("{{OS_NAME}}", f"{report.system.os_name} ({report.system.os_arch})")
-        html = html.replace("{{CPU_MODEL}}", report.cpu.model)
-        html = html.replace("{{RAM_INFO}}", f"{report.memory.percent}% used of {report.memory.total_bytes // (1024**3)} GB")
+        html = html.replace("{{HOSTNAME}}", html_lib.escape(report.system.hostname))
+        html = html.replace("{{OS_NAME}}", html_lib.escape(f"{report.system.os_name} ({report.system.os_arch})"))
+        html = html.replace("{{CPU_MODEL}}", html_lib.escape(report.cpu.model))
+        html = html.replace("{{RAM_INFO}}", html_lib.escape(f"{report.memory.percent}% used of {report.memory.total_bytes // (1024**3)} GB"))
         gpu_str = report.gpu.devices[0].name if report.gpu.devices else "Integrated Graphics"
-        html = html.replace("{{GPU_INFO}}", gpu_str)
+        html = html.replace("{{GPU_INFO}}", html_lib.escape(gpu_str))
         html = html.replace("{{HEALTH_SCORE}}", str(report.health_score))
         sec_str = "Secure Boot OK" if report.security.secure_boot else "Standard"
-        html = html.replace("{{SECURITY_INFO}}", sec_str)
+        html = html.replace("{{SECURITY_INFO}}", html_lib.escape(sec_str))
 
         # Token pass-through if configured
         if self.auth_token:
-            token_script = f'<script>window.AUTH_TOKEN = "{self.auth_token}";</script>'
+            token_script = f'<script>window.AUTH_TOKEN = "{html_lib.escape(self.auth_token)}";</script>'
             html = html.replace("</head>", f"{token_script}\n</head>")
 
         self.send_response(200)
@@ -488,18 +495,20 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
     def _handle_export_html(self):
         report = self.engine.run_full_scan()
         html = self.html_reporter.to_html(report)
+        clean_host = re.sub(r'[^a-zA-Z0-9_\-\.]', '_', report.system.hostname)
         self.send_response(200)
         self._send_security_headers("text/html; charset=utf-8")
-        self.send_header("Content-Disposition", f"attachment; filename=hardware-report-{report.system.hostname}.html")
+        self.send_header("Content-Disposition", f"attachment; filename=hardware-report-{clean_host}.html")
         self.end_headers()
         self.wfile.write(html.encode("utf-8"))
 
     def _handle_export_json(self):
         report = self.engine.run_full_scan()
         data = self.json_reporter.to_json(report)
+        clean_host = re.sub(r'[^a-zA-Z0-9_\-\.]', '_', report.system.hostname)
         self.send_response(200)
         self._send_security_headers("application/json; charset=utf-8")
-        self.send_header("Content-Disposition", f"attachment; filename=hardware-report-{report.system.hostname}.json")
+        self.send_header("Content-Disposition", f"attachment; filename=hardware-report-{clean_host}.json")
         self.end_headers()
         self.wfile.write(data.encode("utf-8"))
 

@@ -51,6 +51,7 @@ class HTMLReporter:
         if anonymize:
             from hwscan.core.anonymizer import anonymize_report
             rep = anonymize_report(report)
+            report = rep
         report_json = json.dumps(rep.to_dict(), indent=2, default=str)
         score = rep.health_score
         svg_dial = self._generate_svg_dial(score, "HEALTH SCORE")

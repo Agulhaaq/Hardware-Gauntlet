@@ -11,6 +11,7 @@ import shutil
 import zipfile
 import hashlib
 import urllib.request
+import urllib.parse
 from dataclasses import dataclass, field, asdict
 from typing import Optional, List, Dict, Any, Tuple, Callable
 
@@ -286,6 +287,10 @@ def check_for_updates(
     active_channel = (channel or get_current_channel()).lower()
     url = custom_manifest_url or MANIFEST_URL_TEMPLATE.format(repo=GITHUB_REPO, channel=active_channel)
 
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme.lower() != "https":
+        return False, None, f"Insecure update URL scheme: {parsed.scheme or 'unknown'}. Only HTTPS is permitted."
+
     try:
         req = urllib.request.Request(
             url,
@@ -323,6 +328,10 @@ def download_and_apply_patch(
 
     if not manifest.patch_url:
         return False, "Manifest does not specify a patch URL."
+
+    parsed_patch = urllib.parse.urlparse(manifest.patch_url)
+    if parsed_patch.scheme.lower() != "https":
+        return False, f"Insecure patch download URL scheme: {parsed_patch.scheme or 'unknown'}. Only HTTPS is permitted."
 
     t_dir = temp_dir or os.path.join(get_base_directory(), ".tmp_update")
     os.makedirs(t_dir, exist_ok=True)

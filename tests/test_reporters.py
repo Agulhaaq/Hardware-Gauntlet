@@ -69,6 +69,15 @@ def test_html_reporter(sample_report):
             assert "report-data" in content
 
 
+def test_html_reporter_anonymized(sample_report):
+    reporter = HTMLReporter()
+    html_str = reporter.to_html(sample_report, anonymize=True)
+    assert "DESKTOP-ANONYMIZED" in html_str
+    # Raw hostname should not appear if it differed from default
+    if sample_report.system.hostname and sample_report.system.hostname != "DESKTOP-ANONYMIZED":
+        assert sample_report.system.hostname not in html_str
+
+
 def test_console_reporter(sample_report):
     reporter = ConsoleReporter()
     # Test summary and full renders do not raise

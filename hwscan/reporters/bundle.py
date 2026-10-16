@@ -97,14 +97,19 @@ class DiagnosticBundleReporter:
         lines.append("=" * 72)
         return "\n".join(lines) + "\n"
 
-    def generate_environment_metadata(self) -> Dict[str, Any]:
+    def generate_environment_metadata(self, anonymize: bool = False) -> Dict[str, Any]:
         """Collect execution environment diagnostics."""
+        exec_path = sys.executable
+        if anonymize:
+            from hwscan.core.anonymizer import scrub_pii_text
+            exec_path = scrub_pii_text(exec_path)
+
         return {
             "app_name": __app_name__,
             "app_version": __version__,
             "python_version": sys.version,
             "platform": platform.platform(),
-            "executable_path": sys.executable,
+            "executable_path": exec_path,
             "is_frozen": getattr(sys, "frozen", False),
             "pid": os.getpid(),
             "exported_at": datetime.datetime.now().isoformat(),
@@ -133,10 +138,10 @@ class DiagnosticBundleReporter:
             os.makedirs(parent_dir, exist_ok=True)
 
         json_str = self.json_reporter.to_json(rep)
-        html_str = self.html_reporter.to_html(rep)
+        html_str = self.html_reporter.to_html(rep, anonymize=anonymize)
         csv_str = self.csv_reporter.to_csv(rep)
         summary_txt = self.generate_summary_text(rep)
-        env_meta = json.dumps(self.generate_environment_metadata(), indent=2)
+        env_meta = json.dumps(self.generate_environment_metadata(anonymize=anonymize), indent=2)
 
         with zipfile.ZipFile(output_zip, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("hardware_report.json", json_str)

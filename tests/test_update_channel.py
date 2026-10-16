@@ -153,3 +153,30 @@ def test_zip_slip_rejection(tmp_path):
     success, msg = apply_patch_bundle(str(bad_zip), sha, target_dir=target_dir)
     assert not success
     assert "traversal" in msg.lower()
+
+
+def test_insecure_update_scheme_rejection():
+    from hwscan.core.update_channel import check_for_updates, download_and_apply_patch, ChannelManifest
+    # 1. Reject http://
+    success, manifest, msg = check_for_updates(custom_manifest_url="http://insecure.example.com/manifest.json")
+    assert not success
+    assert "Only HTTPS is permitted" in msg
+
+    # 2. Reject file://
+    success, manifest, msg = check_for_updates(custom_manifest_url="file:///etc/passwd")
+    assert not success
+    assert "Only HTTPS is permitted" in msg
+
+    # 3. Reject insecure download patch URL
+    bad_manifest = ChannelManifest(
+        channel="stable",
+        version="2.0.0",
+        min_app_version="1.0.0",
+        release_date="2026-01-01",
+        patch_url="http://insecure.example.com/patch.zip",
+        patch_sha256="abc",
+        patch_size_bytes=100
+    )
+    dl_success, dl_msg = download_and_apply_patch(bad_manifest)
+    assert not dl_success
+    assert "Only HTTPS is permitted" in dl_msg

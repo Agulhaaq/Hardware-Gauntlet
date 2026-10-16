@@ -52,6 +52,8 @@ def anonymize_report(report: HardwareReport) -> HardwareReport:
     # 3. Storage
     for disk in anon.storage.physical_disks:
         disk.serial_number = "SERIAL-REDACTED"
+    for part in anon.storage.partitions:
+        part.mountpoint = scrub_pii_text(part.mountpoint)
 
     # 4. Network
     anon.network.hostname = "DESKTOP-ANONYMIZED"

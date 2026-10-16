@@ -53,7 +53,7 @@ class HardwareScannerEngine:
 
         t0 = time.time()
 
-        with ThreadPoolExecutor(max_workers=8) as executor:
+        with ThreadPoolExecutor(max_workers=10) as executor:
             fut_system = executor.submit(self.system_scanner.scan)
             fut_cpu = executor.submit(self.cpu_scanner.scan)
             fut_memory = executor.submit(self.memory_scanner.scan)

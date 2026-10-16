@@ -34,7 +34,14 @@ def running_server():
 
 
 def test_web_server_security_headers(running_server):
-    req = urllib.request.Request(f"{running_server}/")
+    # Without token on root -> 401 Unauthorized
+    req_unauth = urllib.request.Request(f"{running_server}/")
+    with pytest.raises(urllib.error.HTTPError) as exc_info:
+        urllib.request.urlopen(req_unauth)
+    assert exc_info.value.code == 401
+
+    # With valid token -> 200 and headers present
+    req = urllib.request.Request(f"{running_server}/?token=secret123testtoken")
     with urllib.request.urlopen(req) as resp:
         headers = dict(resp.headers)
         assert resp.status == 200

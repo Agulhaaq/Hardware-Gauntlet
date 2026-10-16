@@ -74,65 +74,81 @@ class SensorFlightRecorder:
         prev_disk = psutil.disk_io_counters() if psutil else None
         prev_time = time.time()
 
-        while not self._stop_event.is_set():
-            now = time.time()
-            elapsed = round(now - self._start_time, 2)
-            iso_time = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+        f = None
+        writer = None
+        if self._filepath:
+            try:
+                f = open(self._filepath, "a", newline="", encoding="utf-8")
+                writer = csv.writer(f)
+            except Exception:
+                f = None
+                writer = None
 
-            cpu_pct = 0.0
-            cpu_freq = 0.0
-            mem_pct = 0.0
-            mem_used_mb = 0.0
-            read_kb_s = 0.0
-            write_kb_s = 0.0
+        try:
+            while not self._stop_event.is_set():
+                now = time.time()
+                elapsed = round(now - self._start_time, 2)
+                iso_time = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
 
-            if psutil:
+                cpu_pct = 0.0
+                cpu_freq = 0.0
+                mem_pct = 0.0
+                mem_used_mb = 0.0
+                read_kb_s = 0.0
+                write_kb_s = 0.0
+
+                if psutil:
+                    try:
+                        cpu_pct = psutil.cpu_percent(interval=None)
+                        freq_info = psutil.cpu_freq()
+                        if freq_info:
+                            cpu_freq = round(freq_info.current, 1)
+
+                        mem = psutil.virtual_memory()
+                        mem_pct = mem.percent
+                        mem_used_mb = round(mem.used / (1024 * 1024), 1)
+
+                        curr_disk = psutil.disk_io_counters()
+                        dt = max(0.001, now - prev_time)
+                        if prev_disk and curr_disk:
+                            read_bytes = curr_disk.read_bytes - prev_disk.read_bytes
+                            write_bytes = curr_disk.write_bytes - prev_disk.write_bytes
+                            read_kb_s = round(read_bytes / (1024 * dt), 1)
+                            write_kb_s = round(write_bytes / (1024 * dt), 1)
+                        prev_disk = curr_disk
+                        prev_time = now
+                    except Exception:
+                        pass
+
+                self._max_cpu = max(self._max_cpu, cpu_pct)
+                self._max_mem = max(self._max_mem, mem_pct)
+
+                row = [
+                    iso_time,
+                    elapsed,
+                    cpu_pct,
+                    cpu_freq,
+                    mem_pct,
+                    mem_used_mb,
+                    read_kb_s,
+                    write_kb_s,
+                ]
+
                 try:
-                    cpu_pct = psutil.cpu_percent(interval=None)
-                    freq_info = psutil.cpu_freq()
-                    if freq_info:
-                        cpu_freq = round(freq_info.current, 1)
-
-                    mem = psutil.virtual_memory()
-                    mem_pct = mem.percent
-                    mem_used_mb = round(mem.used / (1024 * 1024), 1)
-
-                    curr_disk = psutil.disk_io_counters()
-                    dt = max(0.001, now - prev_time)
-                    if prev_disk and curr_disk:
-                        read_bytes = curr_disk.read_bytes - prev_disk.read_bytes
-                        write_bytes = curr_disk.write_bytes - prev_disk.write_bytes
-                        read_kb_s = round(read_bytes / (1024 * dt), 1)
-                        write_kb_s = round(write_bytes / (1024 * dt), 1)
-                    prev_disk = curr_disk
-                    prev_time = now
+                    if writer and f:
+                        writer.writerow(row)
+                        f.flush()
+                    self._sample_count += 1
                 except Exception:
                     pass
 
-            self._max_cpu = max(self._max_cpu, cpu_pct)
-            self._max_mem = max(self._max_mem, mem_pct)
-
-            row = [
-                iso_time,
-                elapsed,
-                cpu_pct,
-                cpu_freq,
-                mem_pct,
-                mem_used_mb,
-                read_kb_s,
-                write_kb_s,
-            ]
-
-            try:
-                if self._filepath:
-                    with open(self._filepath, "a", newline="", encoding="utf-8") as f:
-                        writer = csv.writer(f)
-                        writer.writerow(row)
-                self._sample_count += 1
-            except Exception:
-                pass
-
-            self._stop_event.wait(interval)
+                self._stop_event.wait(interval)
+        finally:
+            if f:
+                try:
+                    f.close()
+                except Exception:
+                    pass
 
     def stop(self) -> Dict[str, Any]:
         """Stop background flight recording and return summary statistics."""
