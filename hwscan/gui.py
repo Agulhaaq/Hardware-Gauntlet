@@ -269,7 +269,7 @@ class PillButton(tk.Canvas):
     """Ultra-smooth anti-aliased capsule pill button using supersampled PIL textures."""
 
     def __init__(self, parent, text="BUTTON", command=None, width=120, height=32, is_primary=True, font=("Segoe UI", 8, "bold"), **kwargs):
-        super().__init__(parent, width=width, height=height, highlightthickness=0, cursor="hand2", **kwargs)
+        super().__init__(parent, width=width, height=height, highlightthickness=0, cursor="hand2", takefocus=1, **kwargs)
         self.text = text
         self.command = command
         self.w = width
@@ -284,6 +284,7 @@ class PillButton(tk.Canvas):
         self.hover_color = "#e4e4e7" if is_primary else "#262630"
         self.border_color = "#ffffff" if is_primary else "#2a2a34"
         self._is_hovered = False
+        self._is_focused = False
 
         self._img_norm: Optional[ImageTk.PhotoImage] = None
         self._img_hover: Optional[ImageTk.PhotoImage] = None
@@ -295,6 +296,10 @@ class PillButton(tk.Canvas):
         self.bind("<Enter>", self._on_enter)
         self.bind("<Leave>", self._on_leave)
         self.bind("<Button-1>", self._on_click)
+        self.bind("<FocusIn>", self._on_focus_in)
+        self.bind("<FocusOut>", self._on_focus_out)
+        self.bind("<Return>", self._on_key_activate)
+        self.bind("<space>", self._on_key_activate)
         self._bake_images()
         self.draw()
 
@@ -345,6 +350,19 @@ class PillButton(tk.Canvas):
         self._is_hovered = False
         self.draw()
 
+    def _on_focus_in(self, e):
+        if self.state == tk.NORMAL:
+            self._is_focused = True
+            self.draw()
+
+    def _on_focus_out(self, e):
+        self._is_focused = False
+        self.draw()
+
+    def _on_key_activate(self, e):
+        if self.state == tk.NORMAL and self.command:
+            self.command()
+
     def _on_click(self, e):
         if self.state == tk.NORMAL and self.command:
             self.command()
@@ -354,7 +372,7 @@ class PillButton(tk.Canvas):
         if self.state == tk.DISABLED:
             img = self._img_disabled
             t_col = "#71717a"
-        elif self._is_hovered:
+        elif self._is_hovered or self._is_focused:
             img = self._img_hover
             t_col = self.text_color
         else:
@@ -365,6 +383,9 @@ class PillButton(tk.Canvas):
         cx = int(round(self.w / 2.0))
         cy = int(round(self.h / 2.0))
         self._text_id = self.create_text(cx, cy, text=self.text, fill=t_col, font=self.btn_font)
+
+        if self._is_focused and self.state == tk.NORMAL:
+            self.create_rectangle(1, 1, self.w - 2, self.h - 2, outline="#38bdf8", width=1.5)
 
 
 class RadialDialWidget(tk.Canvas):
@@ -479,10 +500,11 @@ class PillToggle(tk.Canvas):
     """Ultra-smooth anti-aliased capsule pill toggle with sliding animation."""
 
     def __init__(self, parent, initial: bool = True, on_toggle: Optional[Callable[[bool], None]] = None, **kwargs):
-        super().__init__(parent, width=46, height=24, highlightthickness=0, cursor="hand2", **kwargs)
+        super().__init__(parent, width=46, height=24, highlightthickness=0, cursor="hand2", takefocus=1, **kwargs)
         self.is_on = initial
         self.on_toggle = on_toggle
         self.bg_parent = "#15151a"
+        self._is_focused = False
 
         self.pill_bg_off = "#202026"
         self.pill_border_off = "#343440"
@@ -500,8 +522,23 @@ class PillToggle(tk.Canvas):
         self._knob_off_img = None
 
         self.bind("<Button-1>", self._on_click)
+        self.bind("<FocusIn>", self._on_focus_in)
+        self.bind("<FocusOut>", self._on_focus_out)
+        self.bind("<Return>", self._on_key_toggle)
+        self.bind("<space>", self._on_key_toggle)
         self._bake_textures()
         self.draw()
+
+    def _on_focus_in(self, event):
+        self._is_focused = True
+        self.draw()
+
+    def _on_focus_out(self, event):
+        self._is_focused = False
+        self.draw()
+
+    def _on_key_toggle(self, event):
+        self._on_click(event)
 
     def set_theme(self, bg_parent: str, pill_bg_off: str, pill_border_off: str, pill_bg_on: str, knob_on: str, knob_off: str):
         self.bg_parent = bg_parent
@@ -576,6 +613,9 @@ class PillToggle(tk.Canvas):
             self.create_image(0, 0, anchor="nw", image=track_img)
         if knob_img:
             self.create_image(int(round(self._current_knob_x)), 3, anchor="nw", image=knob_img)
+
+        if self._is_focused:
+            self.create_rectangle(1, 1, 44, 22, outline="#38bdf8", width=1.5)
 
 
 class TelemetryWaveCanvas(tk.Canvas):
@@ -880,6 +920,7 @@ class HardwareGauntletGUI:
         self.bundle_reporter = DiagnosticBundleReporter()
         self.current_report = None
         self.current_theme = get_setting("theme", "dark")
+        self.anonymize_export = get_setting("anonymize_export", False)
         self._is_scanning = False
 
     def run(self, prefer_engine: str = "auto") -> None:
@@ -1012,58 +1053,72 @@ class HardwareGauntletGUI:
             lbl_subtitle.config(text="Auditing processor architecture, DIMM memory modules, GPU, storage arrays, and UEFI security...")
             threading.Thread(target=run_background_scan, daemon=True).start()
 
+        def toggle_anonymize():
+            self.anonymize_export = not self.anonymize_export
+            set_setting("anonymize_export", self.anonymize_export)
+            anon_text = "🔒 ANON: ON" if self.anonymize_export else "🔓 ANON: OFF"
+            btn_anon.set_text(anon_text)
+
         def do_export_html():
             if not self.current_report:
                 messagebox.showinfo("Scan Required", "Please run a hardware scan first before exporting an HTML report.")
                 return
+            default_name = f"hardware-report-{'anonymized' if self.anonymize_export else self.current_report.system.hostname}.html"
             f = filedialog.asksaveasfilename(
                 defaultextension=".html",
                 filetypes=[("HTML Diagnostic Report", "*.html")],
-                initialfile=f"hardware-report-{self.current_report.system.hostname}.html"
+                initialfile=default_name
             )
             if f:
-                self.html_reporter.write_file(self.current_report, f)
-                if messagebox.askyesno("Report Saved", f"Offline HTML report saved successfully to:\n{f}\n\nWould you like to open it now?"):
+                self.html_reporter.write_file(self.current_report, f, anonymize=self.anonymize_export)
+                status_msg = " (Sanitized & Anonymized)" if self.anonymize_export else ""
+                if messagebox.askyesno("Report Saved", f"Offline HTML report{status_msg} saved successfully to:\n{f}\n\nWould you like to open it now?"):
                     webbrowser.open(f)
 
         def do_export_json():
             if not self.current_report:
                 messagebox.showinfo("Scan Required", "Please run a hardware scan first before exporting JSON data.")
                 return
+            default_name = f"hardware-report-{'anonymized' if self.anonymize_export else self.current_report.system.hostname}.json"
             f = filedialog.asksaveasfilename(
                 defaultextension=".json",
                 filetypes=[("JSON Hardware Data", "*.json")],
-                initialfile=f"hardware-report-{self.current_report.system.hostname}.json"
+                initialfile=default_name
             )
             if f:
-                self.json_reporter.write_file(self.current_report, f)
-                messagebox.showinfo("JSON Saved", f"Machine-readable JSON report saved to:\n{f}")
+                self.json_reporter.write_file(self.current_report, f, anonymize=self.anonymize_export)
+                status_msg = " (Sanitized & Anonymized)" if self.anonymize_export else ""
+                messagebox.showinfo("JSON Saved", f"Machine-readable JSON report{status_msg} saved to:\n{f}")
 
         def do_export_csv():
             if not self.current_report:
                 messagebox.showinfo("Scan Required", "Please run a hardware scan first before exporting CSV data.")
                 return
+            default_name = f"hardware-report-{'anonymized' if self.anonymize_export else self.current_report.system.hostname}.csv"
             f = filedialog.asksaveasfilename(
                 defaultextension=".csv",
                 filetypes=[("CSV Diagnostic Report", "*.csv")],
-                initialfile=f"hardware-report-{self.current_report.system.hostname}.csv"
+                initialfile=default_name
             )
             if f:
-                self.csv_reporter.write_file(self.current_report, f)
-                messagebox.showinfo("CSV Saved", f"Tabular CSV report saved to:\n{f}")
+                self.csv_reporter.write_file(self.current_report, f, anonymize=self.anonymize_export)
+                status_msg = " (Sanitized & Anonymized)" if self.anonymize_export else ""
+                messagebox.showinfo("CSV Saved", f"Tabular CSV report{status_msg} saved to:\n{f}")
 
         def do_export_bundle():
             if not self.current_report:
                 messagebox.showinfo("Scan Required", "Please run a hardware scan first before exporting a diagnostic bundle.")
                 return
+            default_name = f"hardware-bundle-{'anonymized' if self.anonymize_export else self.current_report.system.hostname}.zip"
             f = filedialog.asksaveasfilename(
                 defaultextension=".zip",
                 filetypes=[("Diagnostic Bundle ZIP", "*.zip")],
-                initialfile=f"hardware-bundle-{self.current_report.system.hostname}.zip"
+                initialfile=default_name
             )
             if f:
-                out_zip = self.bundle_reporter.create_bundle(self.current_report, f)
-                messagebox.showinfo("Bundle Exported", f"Diagnostic bundle generated successfully to:\n{out_zip}\n\nContains JSON, HTML, CSV, TXT summary, and environment metadata.")
+                out_zip = self.bundle_reporter.create_bundle(self.current_report, f, anonymize=self.anonymize_export)
+                status_msg = " (Sanitized & Anonymized)" if self.anonymize_export else ""
+                messagebox.showinfo("Bundle Exported", f"Diagnostic bundle{status_msg} generated successfully to:\n{out_zip}\n\nContains JSON, HTML, CSV, TXT summary, and environment metadata.")
 
         def toggle_theme():
             self.current_theme = "light" if self.current_theme == "dark" else "dark"
@@ -1084,6 +1139,11 @@ class HardwareGauntletGUI:
         btn_theme = PillButton(btn_frame, text="☀️ LIGHT", command=toggle_theme, width=102, height=32, is_primary=False)
         btn_theme.pack(side=tk.LEFT, padx=3)
         themed_widgets["pill_buttons"].append(btn_theme)
+
+        anon_init_text = "🔒 ANON: ON" if self.anonymize_export else "🔓 ANON: OFF"
+        btn_anon = PillButton(btn_frame, text=anon_init_text, command=toggle_anonymize, width=102, height=32, is_primary=False)
+        btn_anon.pack(side=tk.LEFT, padx=3)
+        themed_widgets["pill_buttons"].append(btn_anon)
 
         btn_html = PillButton(btn_frame, text="📄 HTML", command=do_export_html, width=82, height=32, is_primary=False)
         btn_html.pack(side=tk.LEFT, padx=3)
