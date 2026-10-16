@@ -34,10 +34,13 @@ def scan():
     return findings
 
 if __name__ == "__main__":
+    import sys
     results = scan()
     if results:
         print(f"Found {len(results)} potential secrets:")
         for path, line_no, content in results:
             print(f"  {path}:{line_no}: {content}")
+        sys.exit(1)
     else:
         print("PASS: Zero hardcoded secrets, private keys, or tokens detected.")
+        sys.exit(0)

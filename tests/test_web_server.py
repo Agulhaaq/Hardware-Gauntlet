@@ -6,10 +6,13 @@ import threading
 import urllib.request
 import urllib.error
 import json
+import secrets
 import pytest
 
 from hwscan.web.server import HardwareServerHandler, start_server
 from http.server import HTTPServer
+
+TEST_TOKEN = secrets.token_hex(16)
 
 
 def get_free_port():
@@ -23,7 +26,7 @@ def get_free_port():
 @pytest.fixture
 def running_server():
     port = get_free_port()
-    HardwareServerHandler.auth_token = "secret123testtoken"
+    HardwareServerHandler.auth_token = TEST_TOKEN
     server = HTTPServer(("127.0.0.1", port), HardwareServerHandler)
     t = threading.Thread(target=server.serve_forever, daemon=True)
     t.start()
@@ -41,7 +44,7 @@ def test_web_server_security_headers(running_server):
     assert exc_info.value.code == 401
 
     # With valid token -> 200 and headers present
-    req = urllib.request.Request(f"{running_server}/?token=secret123testtoken")
+    req = urllib.request.Request(f"{running_server}/?token={TEST_TOKEN}")
     with urllib.request.urlopen(req) as resp:
         headers = dict(resp.headers)
         assert resp.status == 200
@@ -62,7 +65,7 @@ def test_web_server_api_requires_auth(running_server):
 def test_web_server_api_authorized_bearer(running_server):
     # With valid Bearer token -> 200 OK
     req = urllib.request.Request(f"{running_server}/api/scan")
-    req.add_header("Authorization", "Bearer secret123testtoken")
+    req.add_header("Authorization", f"Bearer {TEST_TOKEN}")
     with urllib.request.urlopen(req) as resp:
         assert resp.status == 200
         data = json.loads(resp.read().decode("utf-8"))
@@ -71,8 +74,8 @@ def test_web_server_api_authorized_bearer(running_server):
 
 
 def test_web_server_api_authorized_query_param(running_server):
-    # With query parameter ?token=secret123testtoken -> 200 OK
-    req = urllib.request.Request(f"{running_server}/api/scan?token=secret123testtoken")
+    # With query parameter ?token=... -> 200 OK
+    req = urllib.request.Request(f"{running_server}/api/scan?token={TEST_TOKEN}")
     with urllib.request.urlopen(req) as resp:
         assert resp.status == 200
         data = json.loads(resp.read().decode("utf-8"))
