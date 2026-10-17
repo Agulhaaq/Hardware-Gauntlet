@@ -33,6 +33,9 @@ patches/
 *.md
 !README.md
 !SECURITY.md
+!AUDIT.md
+!DECISIONS.md
+!UPGRADE_REPORT.md
 
 # IDEs
 .idea/
