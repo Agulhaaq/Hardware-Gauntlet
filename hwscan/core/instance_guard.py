@@ -114,7 +114,9 @@ def acquire_single_instance_lock(window_title: str = WINDOW_TITLE) -> bool:
             return True
     else:
         # Non-Windows lockfile with non-blocking advisory kernel lock (fcntl)
-        lock_file = os.path.join(tempfile.gettempdir(), "hardware_gauntlet_instance.lock")
+        # User-scope filename to prevent multi-user permission collisions on shared Unix hosts
+        uid_suffix = f"_{os.getuid()}" if hasattr(os, "getuid") else ""
+        lock_file = os.path.join(tempfile.gettempdir(), f"hardware_gauntlet{uid_suffix}.lock")
         try:
             import fcntl
             _MUTEX_HANDLE = open(lock_file, "w")

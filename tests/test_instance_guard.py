@@ -26,3 +26,39 @@ def test_find_and_focus_window():
     assert hwnd is None
     # Calling focus_window with None or 0 should not raise
     focus_window(0)
+
+
+def test_unix_user_scoped_lock_file(monkeypatch, tmp_path):
+    import sys
+    import os
+    import tempfile
+    from hwscan.core import instance_guard
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+
+    # Mock fcntl and open
+    class DummyHandle:
+        def close(self): pass
+    
+    opened_files = []
+    def dummy_open(path, mode="r"):
+        opened_files.append(path)
+        return DummyHandle()
+
+    import types
+    dummy_fcntl = types.ModuleType("fcntl")
+    dummy_fcntl.LOCK_EX = 2
+    dummy_fcntl.LOCK_NB = 4
+    dummy_fcntl.flock = lambda handle, op: None
+
+    monkeypatch.setattr("builtins.open", dummy_open)
+    monkeypatch.setitem(sys.modules, "fcntl", dummy_fcntl)
+
+    res = instance_guard.acquire_single_instance_lock("test_linux")
+    assert res is True
+    assert len(opened_files) == 1
+    if hasattr(os, "getuid"):
+        assert str(os.getuid()) in opened_files[0]
+    instance_guard.release_single_instance_lock()
+
