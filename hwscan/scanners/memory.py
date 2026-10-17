@@ -1,10 +1,9 @@
 """Memory (RAM & Swap) Scanner for Hardware Gauntlet."""
 
 import os
-import sys
 import platform
 import json
-from typing import List, Dict
+from typing import Dict
 
 try:
     import psutil

@@ -4,12 +4,11 @@ Detects hardware-level anomalies (CPU cache parity errors, memory ECC correction
 PCIe bus errors, and WHEA-Logger events) across Windows, Linux, and macOS.
 """
 
-import os
-import sys
 import platform
 import subprocess
+import json
 from dataclasses import dataclass
-from typing import List, Dict, Any, Optional
+from typing import List
 from hwscan.core.utils import run_powershell_json
 
 
@@ -48,7 +47,6 @@ class HardwareErrorMonitor:
         try:
             raw_json = run_powershell_json(ps_cmd, timeout=5)
             if raw_json:
-                import json
                 data = json.loads(raw_json)
                 if isinstance(data, dict):
                     data = [data]

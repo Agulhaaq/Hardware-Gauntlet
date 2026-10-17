@@ -1,14 +1,11 @@
 """Hardware Security Scanner (Secure Boot, TPM, Virtualization)."""
 
 import os
-import sys
 import platform
-import json
-from typing import Optional
 
 from hwscan.scanners.base import BaseScanner
 from hwscan.core.models import SecurityInfo
-from hwscan.core.utils import run_command, run_powershell_json
+from hwscan.core.utils import run_command
 
 
 class SecurityScanner(BaseScanner):
@@ -83,6 +80,7 @@ class SecurityScanner(BaseScanner):
                 try:
                     with open(sb_file, "rb") as f:
                         data = f.read()
+                        # UEFI efivars payload header stores 4-byte attribute flags; byte index 4 contains the 1-byte boolean state
                         info.secure_boot = bool(len(data) >= 5 and data[4] == 1)
                 except Exception:
                     pass

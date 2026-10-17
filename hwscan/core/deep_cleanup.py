@@ -10,9 +10,8 @@ Professional-grade OS maintenance across Windows, Linux, and macOS:
 import os
 import sys
 import shutil
-import tempfile
 import subprocess
-from typing import Dict, Any, Callable, Optional, List, Tuple
+from typing import Dict, Any, Callable, Optional
 
 from hwscan.core.utils import format_bytes, get_current_os, run_command, is_admin
 from hwscan.core.cleanup import _safe_remove_dir_contents
@@ -35,8 +34,8 @@ def clean_component_store(log_fn: Optional[Callable[[str], None]] = None) -> Dic
             log("Running in standard user mode: verifying Windows update cache status...")
             wu_dir = "C:\\Windows\\SoftwareDistribution\\Download"
             if os.path.exists(wu_dir):
-                b, f, d = _safe_remove_dir_contents(wu_dir)
-                log(f"Cleared accessible update cache: {format_bytes(b)} ({f} files).")
+                bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(wu_dir)
+                log(f"Cleared accessible update cache: {format_bytes(bytes_freed)} ({files_removed} files).")
             return {
                 "category": "component_store",
                 "status": "requires_elevation",
@@ -84,8 +83,8 @@ def clean_component_store(log_fn: Optional[Callable[[str], None]] = None) -> Dic
         # macOS Software Update cache
         upd_cache = "/Library/Updates"
         if os.path.exists(upd_cache) and admin:
-            b, f, d = _safe_remove_dir_contents(upd_cache)
-            log(f"Cleared macOS update staging cache: {format_bytes(b)}.")
+            bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(upd_cache)
+            log(f"Cleared macOS update staging cache: {format_bytes(bytes_freed)}.")
         else:
             log("macOS software catalog verified.")
 
@@ -106,7 +105,6 @@ def clean_driver_and_kernel_store(log_fn: Optional[Callable[[str], None]] = None
     log(f"Starting Driver & Kernel Store Analysis [{os_type.upper()}]...")
 
     oem_drivers_count = 0
-    driver_store_bytes = 0
 
     if os_type == "windows":
         repo_dir = "C:\\Windows\\System32\\DriverStore\\FileRepository"
@@ -164,8 +162,6 @@ def optimize_system_storage_overhead(log_fn: Optional[Callable[[str], None]] = N
     os_type = get_current_os()
     log(f"Starting System Overhead Optimization [{os_type.upper()}]...")
 
-    freed_estimate = 0
-
     if os_type == "windows":
         # Hibernation file sizing
         hiber_path = "C:\\hiberfil.sys"
@@ -177,6 +173,7 @@ def optimize_system_storage_overhead(log_fn: Optional[Callable[[str], None]] = N
                 pass
 
         if is_admin() and reduce_hibernation:
+            # Setting hibernation to reduced mode preserves Fast Startup while shrinking hiberfil.sys to ~40% of RAM size
             log("Configuring Hibernation to Reduced Mode (saving ~60% disk overhead while keeping Fast Startup)...")
             try:
                 res = subprocess.run(
@@ -258,8 +255,8 @@ def clean_developer_caches(log_fn: Optional[Callable[[str], None]] = None) -> Di
     ]
     for p in pip_cache_dirs:
         if os.path.exists(p):
-            b, f, d = _safe_remove_dir_contents(p)
-            total_bytes += b
+            bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(p)
+            total_bytes += bytes_freed
 
     # 2. NPM Cache
     if shutil.which("npm"):
@@ -278,8 +275,8 @@ def clean_developer_caches(log_fn: Optional[Callable[[str], None]] = None) -> Di
     ]
     for p in npm_dirs:
         if os.path.exists(p):
-            b, f, d = _safe_remove_dir_contents(p)
-            total_bytes += b
+            bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(p)
+            total_bytes += bytes_freed
 
     # 3. Docker (if installed and daemon is responsive)
     if shutil.which("docker"):
@@ -296,8 +293,8 @@ def clean_developer_caches(log_fn: Optional[Callable[[str], None]] = None) -> Di
     cargo_cache = os.path.expanduser("~/.cargo/registry/cache")
     if os.path.exists(cargo_cache):
         log("Purging Rust Cargo crate archive cache...")
-        b, f, d = _safe_remove_dir_contents(cargo_cache)
-        total_bytes += b
+        bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(cargo_cache)
+        total_bytes += bytes_freed
         tools_cleaned.append("cargo")
 
     # 5. Go build cache
@@ -312,8 +309,8 @@ def clean_developer_caches(log_fn: Optional[Callable[[str], None]] = None) -> Di
     # 6. Gradle build cache
     gradle_cache = os.path.expanduser("~/.gradle/caches/build-cache-1")
     if os.path.exists(gradle_cache):
-        b, f, d = _safe_remove_dir_contents(gradle_cache)
-        total_bytes += b
+        bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(gradle_cache)
+        total_bytes += bytes_freed
         tools_cleaned.append("gradle")
 
     # 7. macOS Xcode DerivedData
@@ -321,8 +318,8 @@ def clean_developer_caches(log_fn: Optional[Callable[[str], None]] = None) -> Di
         xcode_dd = os.path.expanduser("~/Library/Developer/Xcode/DerivedData")
         if os.path.exists(xcode_dd):
             log("Purging Xcode DerivedData build artifacts...")
-            b, f, d = _safe_remove_dir_contents(xcode_dd)
-            total_bytes += b
+            bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(xcode_dd)
+            total_bytes += bytes_freed
             tools_cleaned.append("xcode")
 
     freed_str = format_bytes(total_bytes)

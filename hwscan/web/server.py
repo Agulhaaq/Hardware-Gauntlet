@@ -1,16 +1,12 @@
 """Embedded Web Server and Multi-OS Download Portal for Hardware Gauntlet."""
 
-import os
-import sys
-import json
-import socket
 import socketserver
 import time
 import secrets
 import html as html_lib
 import re
 from collections import defaultdict
-from typing import Optional, Dict, List, Any
+from typing import Optional, Dict, List
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
@@ -416,7 +412,7 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
     def _is_authorized(self, parsed_url) -> bool:
         if not self.auth_token:
             return True
-        # Check Authorization header: Bearer <token>
+        # Use secrets.compare_digest for constant-time comparison to prevent side-channel timing attacks
         auth_hdr = self.headers.get("Authorization", "")
         if auth_hdr.startswith("Bearer "):
             token = auth_hdr[7:].strip()

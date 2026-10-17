@@ -1,7 +1,6 @@
 """Console Reporter for Hardware Gauntlet with Rich UI and ASCII fallback."""
 
 import sys
-from typing import Optional
 from hwscan.core.models import HardwareReport
 from hwscan.core.utils import format_bytes, format_hz
 

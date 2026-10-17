@@ -3,6 +3,7 @@
 Styled with duotone monochrome aesthetic, SVG radial thermostat dials, and clean pill components.
 """
 
+import os
 import json
 import math
 from hwscan.core.models import HardwareReport
@@ -47,13 +48,11 @@ class HTMLReporter:
         """
 
     def to_html(self, report: HardwareReport, anonymize: bool = False) -> str:
-        rep = report
         if anonymize:
             from hwscan.core.anonymizer import anonymize_report
-            rep = anonymize_report(report)
-            report = rep
-        report_json = json.dumps(rep.to_dict(), indent=2, default=str)
-        score = rep.health_score
+            report = anonymize_report(report)
+        report_json = json.dumps(report.to_dict(), indent=2, default=str)
+        score = report.health_score
         svg_dial = self._generate_svg_dial(score, "HEALTH SCORE")
 
         part_rows = ""
@@ -547,7 +546,6 @@ class HTMLReporter:
 </html>"""
 
     def write_file(self, report: HardwareReport, filepath: str, anonymize: bool = False) -> None:
-        import os
         parent = os.path.dirname(os.path.abspath(filepath))
         if parent:
             os.makedirs(parent, exist_ok=True)

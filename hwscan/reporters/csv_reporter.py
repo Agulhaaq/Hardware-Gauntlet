@@ -4,11 +4,12 @@ Generates tabular CSV reports suitable for spreadsheet analysis,
 IT asset management, and automated fleet inventory tracking.
 """
 
+import os
 import csv
 import io
 from typing import List, Tuple
 from hwscan.core.models import HardwareReport
-from hwscan.core.utils import format_bytes, format_hz
+from hwscan.core.utils import format_bytes
 
 
 class CSVReporter:
@@ -150,29 +151,21 @@ class CSVReporter:
 
     def to_csv(self, report: HardwareReport, anonymize: bool = False) -> str:
         """Convert HardwareReport to CSV string."""
-        rep = report
         if anonymize:
             from hwscan.core.anonymizer import anonymize_report
-            rep = anonymize_report(report)
+            report = anonymize_report(report)
         output = io.StringIO()
         writer = csv.writer(output, lineterminator="\n")
         writer.writerow(self.HEADERS)
-        for row in self.to_rows(rep):
+        for row in self.to_rows(report):
             writer.writerow(row)
         return output.getvalue()
 
     def write_file(self, report: HardwareReport, filepath: str, anonymize: bool = False) -> None:
         """Write HardwareReport directly to a CSV file."""
-        rep = report
-        if anonymize:
-            from hwscan.core.anonymizer import anonymize_report
-            rep = anonymize_report(report)
-        import os
         parent = os.path.dirname(os.path.abspath(filepath))
         if parent:
             os.makedirs(parent, exist_ok=True)
+        csv_content = self.to_csv(report, anonymize=anonymize)
         with open(filepath, "w", newline="", encoding="utf-8") as f:
-            writer = csv.writer(f, lineterminator="\n")
-            writer.writerow(self.HEADERS)
-            for row in self.to_rows(rep):
-                writer.writerow(row)
+            f.write(csv_content)

@@ -214,7 +214,7 @@ Hardware-Gauntlet/
 │   ├── verify_ui_stability.py        # 3-cycle automated live UI stability verification
 │   ├── verify_single_instance_3x.py  # 3-cycle single-instance mutex verification harness
 │   └── run_full_system_verification_3x.py # 3-cycle full-spectrum system verification runner
-├── tests/                            # 98 comprehensive automated pytest tests
+├── tests/                            # 156 comprehensive automated pytest tests
 ├── distribution/workflows/
 │   └── build-and-release.yml         # Multi-OS CI/CD build matrix and GitHub Releases template
 ├── HardwareGauntlet.spec     # Windows PyInstaller UPX spec
@@ -253,10 +253,20 @@ When you push a git tag (e.g., `v1.0.0`):
 
 ---
 
-## ⏱️ 15-Minute Developer Quickstart
+## ⚡ Developer Quickstart (< 10 Minutes)
 
-Get a local development environment running in under 5 minutes:
+Get a complete local development environment running and launch the application in under 10 minutes.
 
+### 1. Prerequisites
+- **Python**: Version 3.8 to 3.13 (Python 3.10+ recommended)
+- **Git**: Installed and available in PATH
+- **Linux only**: Install Tkinter support if running the GUI:
+  ```bash
+  sudo apt install python3-tk  # Ubuntu/Debian
+  sudo dnf install python3-tkinter  # Fedora
+  ```
+
+### 2. Clone & Setup Virtual Environment
 ```bash
 # 1. Clone the repository
 git clone https://github.com/Agulhaaq/Hardware-Gauntlet.git
@@ -264,21 +274,57 @@ cd Hardware-Gauntlet
 
 # 2. Create and activate a clean virtual environment
 python -m venv .venv
-# On Windows:
+
+# On Windows (PowerShell / Command Prompt):
 .venv\Scripts\activate
-# On Linux / macOS:
+
+# On macOS / Linux:
 source .venv/bin/activate
 
-# 3. Install in editable development mode with test dependencies
+# 3. Install dependencies in editable mode
 pip install -e .
 pip install pytest
-
-# 4. Run the automated test suite
-pytest
-
-# 5. Launch the application
-python -m hwscan
 ```
+
+### 3. Launching the Application
+Hardware Gauntlet supports three launch targets depending on your workflow:
+
+```bash
+# Target A: Standalone Desktop Bento Studio GUI (Default)
+python -m hwscan
+
+# Target B: Interactive Terminal Console Dashboard
+python -m hwscan --cli
+python -m hwscan --full      # Extended telemetry with network/peripherals
+
+# Target C: Embedded Web Dashboard & Multi-OS Download Portal
+python -m hwscan --web --port 8080
+# Open http://localhost:8080 in your browser
+```
+
+### 4. Running the Automated Test Suite
+The project includes a 156-test regression and health verification suite:
+
+```bash
+# Run the complete test suite:
+pytest -v
+
+# Run only the audit & adversarial regression tests:
+pytest tests/test_audit_and_adversarial_regressions.py -v
+```
+
+### 5. Compiling Standalone Executables
+To build a single-file portable binary for your operating system:
+
+```bash
+python build.py
+```
+Compiled standalone binaries are emitted directly into the `dist/` directory.
+
+### 6. Developer Troubleshooting & Tips
+- **Windows UTF-8 Encoding**: If running in Command Prompt (`cmd.exe`), run `chcp 65001` to enable UTF-8 character rendering.
+- **PowerShell Execution Policy**: If `.venv\Scripts\activate` is blocked by PowerShell execution policy, run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` in the current terminal session.
+- **Zero Disk Footprint**: Run `python -m hwscan --ephemeral` during development to prevent writing any local `channel_config.json` state.
 
 ---
 

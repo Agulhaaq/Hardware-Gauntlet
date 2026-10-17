@@ -8,17 +8,26 @@ Supports deep hardware-aligned maintenance across Windows, Linux, and macOS:
 """
 
 import os
-import sys
 import gc
 import time
-import shutil
 import tempfile
 import subprocess
-from typing import Dict, Any, Callable, Optional, List, Tuple
+from typing import Dict, Any, Callable, Optional, Tuple
 
 import psutil
 
-from hwscan.core.utils import format_bytes, get_current_os, run_command, is_admin
+from hwscan.core.utils import format_bytes, get_current_os, is_admin
+
+
+def _run_powershell(script: str, timeout: int = 15) -> subprocess.CompletedProcess:
+    """Execute a non-interactive PowerShell command with window suppressed."""
+    return subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+        capture_output=True,
+        text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        timeout=timeout
+    )
 
 
 def _safe_remove_dir_contents(folder_path: str, max_depth: int = 4) -> Tuple[int, int, int]:
@@ -80,10 +89,10 @@ def clean_storage(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, A
     # 1. User Temporary Files (All platforms)
     user_temp = tempfile.gettempdir()
     log(f"Purging user temporary directory: {user_temp}")
-    b, f, d = _safe_remove_dir_contents(user_temp)
-    total_bytes += b
-    total_files += f
-    total_dirs += d
+    bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(user_temp)
+    total_bytes += bytes_freed
+    total_files += files_removed
+    total_dirs += dirs_removed
 
     # 2. Platform-Specific Storage Targets
     if os_type == "windows":
@@ -91,19 +100,19 @@ def clean_storage(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, A
         win_temp = "C:\\Windows\\Temp"
         if os.path.exists(win_temp):
             log(f"Purging Windows system temp cache: {win_temp}")
-            b, f, d = _safe_remove_dir_contents(win_temp)
-            total_bytes += b
-            total_files += f
-            total_dirs += d
+            bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(win_temp)
+            total_bytes += bytes_freed
+            total_files += files_removed
+            total_dirs += dirs_removed
 
         # Windows Update Download Cache
         wu_cache = "C:\\Windows\\SoftwareDistribution\\Download"
         if os.path.exists(wu_cache):
             log("Purging Windows Update distribution cache...")
-            b, f, d = _safe_remove_dir_contents(wu_cache)
-            total_bytes += b
-            total_files += f
-            total_dirs += d
+            bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(wu_cache)
+            total_bytes += bytes_freed
+            total_files += files_removed
+            total_dirs += dirs_removed
 
         # Crash Dumps
         local_app = os.environ.get("LOCALAPPDATA", "")
@@ -111,46 +120,40 @@ def clean_storage(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, A
             dumps_dir = os.path.join(local_app, "CrashDumps")
             if os.path.exists(dumps_dir):
                 log("Purging application crash dumps...")
-                b, f, d = _safe_remove_dir_contents(dumps_dir)
-                total_bytes += b
-                total_files += f
-                total_dirs += d
+                bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(dumps_dir)
+                total_bytes += bytes_freed
+                total_files += files_removed
+                total_dirs += dirs_removed
 
             d3d_cache = os.path.join(local_app, "D3DSCache")
             if os.path.exists(d3d_cache):
                 log("Purging DirectX shader cache (D3DSCache)...")
-                b, f, d = _safe_remove_dir_contents(d3d_cache)
-                total_bytes += b
-                total_files += f
-                total_dirs += d
+                bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(d3d_cache)
+                total_bytes += bytes_freed
+                total_files += files_removed
+                total_dirs += dirs_removed
 
             user_wer = os.path.join(local_app, "Microsoft", "Windows", "WER")
             if os.path.exists(user_wer):
                 log("Purging user Windows Error Reporting queues...")
-                b, f, d = _safe_remove_dir_contents(user_wer)
-                total_bytes += b
-                total_files += f
-                total_dirs += d
+                bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(user_wer)
+                total_bytes += bytes_freed
+                total_files += files_removed
+                total_dirs += dirs_removed
 
         prog_data = os.environ.get("ProgramData", "C:\\ProgramData")
         sys_wer = os.path.join(prog_data, "Microsoft", "Windows", "WER")
         if os.path.exists(sys_wer):
             log("Purging system Windows Error Reporting archive...")
-            b, f, d = _safe_remove_dir_contents(sys_wer)
-            total_bytes += b
-            total_files += f
-            total_dirs += d
+            bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(sys_wer)
+            total_bytes += bytes_freed
+            total_files += files_removed
+            total_dirs += dirs_removed
 
         # Empty Recycle Bin
         log("Emptying Windows Recycle Bin across all mounted volumes...")
         try:
-            ps_bin = "Clear-RecycleBin -Force -ErrorAction SilentlyContinue"
-            subprocess.run(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps_bin],
-                capture_output=True,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                timeout=15
-            )
+            _run_powershell("Clear-RecycleBin -Force -ErrorAction SilentlyContinue", timeout=15)
         except Exception:
             pass
 
@@ -248,6 +251,7 @@ def clean_ram(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
             PROCESS_QUERY_INFORMATION = 0x0400
             flags = PROCESS_SET_QUOTA | PROCESS_QUERY_INFORMATION
 
+            # Win32 EmptyWorkingSet removes as many pages as possible from the working set of the specified process
             for p in psutil.process_iter(['pid']):
                 try:
                     h = kernel32.OpenProcess(flags, False, p.pid)
@@ -262,13 +266,7 @@ def clean_ram(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
 
         # PowerShell GC release
         try:
-            ps_gc = "[System.GC]::Collect(); [System.GC]::WaitForPendingFinalizers()"
-            subprocess.run(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps_gc],
-                capture_output=True,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                timeout=10
-            )
+            _run_powershell("[System.GC]::Collect(); [System.GC]::WaitForPendingFinalizers()", timeout=10)
         except Exception:
             pass
 
@@ -280,7 +278,7 @@ def clean_ram(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
         except Exception:
             pass
 
-        # If running as root, drop kernel page caches
+        # If running as root, drop kernel page caches (3 = pagecache, dentries, and inodes)
         if is_admin():
             log("Dropping kernel pagecache, dentries, and inodes (/proc/sys/vm/drop_caches)...")
             try:
@@ -366,13 +364,7 @@ def clean_cpu(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
 
     if os_type == "windows":
         try:
-            ps_cpu = "[System.Threading.Thread]::Yield(); [System.GC]::Collect()"
-            subprocess.run(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps_cpu],
-                capture_output=True,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                timeout=10
-            )
+            _run_powershell("[System.Threading.Thread]::Yield(); [System.GC]::Collect()", timeout=10)
             tasks_optimized += 1
         except Exception:
             pass
@@ -397,15 +389,8 @@ def clean_network_cache(log_fn: Optional[Callable[[str], None]] = None) -> Dict[
     log(f"Starting Network & DNS Resolver Flush [{os_type.upper()}]...")
 
     if os_type == "windows":
-        ps_net = "Clear-DnsClientCache -ErrorAction SilentlyContinue; ipconfig /flushdns"
         try:
-            proc = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps_net],
-                capture_output=True,
-                text=True,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                timeout=15
-            )
+            proc = _run_powershell("Clear-DnsClientCache -ErrorAction SilentlyContinue; ipconfig /flushdns", timeout=15)
             if proc.stdout:
                 for line in proc.stdout.strip().splitlines():
                     if line.strip():

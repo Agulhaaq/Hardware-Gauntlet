@@ -1,7 +1,6 @@
 """Motherboard and BIOS Scanner for Hardware Gauntlet."""
 
 import os
-import sys
 import platform
 import json
 from typing import Dict

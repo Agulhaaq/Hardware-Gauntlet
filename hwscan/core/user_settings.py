@@ -64,6 +64,7 @@ def get_setting(key: str, default: Any = None, config_path: Optional[str] = None
 
 
 def _atomic_write_json(filepath: str, data: Dict[str, Any]) -> bool:
+    # Write to sibling temp file first; atomic os.replace guarantees existing config is never truncated if process crashes mid-write
     tmp_path = f"{filepath}.tmp"
     try:
         parent = os.path.dirname(os.path.abspath(filepath))

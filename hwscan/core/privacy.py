@@ -2,7 +2,6 @@
 
 import os
 import shutil
-import sys
 from typing import Dict, Any, List
 from hwscan.core.update_channel import get_secure_app_data_dir
 

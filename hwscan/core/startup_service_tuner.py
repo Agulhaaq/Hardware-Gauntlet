@@ -7,7 +7,6 @@ and active power plans to maximize system responsiveness and eliminate boot/gami
 from __future__ import annotations
 
 import os
-import platform
 import subprocess
 import sys
 from typing import Any, Callable, Dict, List, Optional

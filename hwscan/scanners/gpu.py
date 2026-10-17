@@ -1,10 +1,7 @@
 """Graphics (GPU) & Display Scanner for Hardware Gauntlet."""
 
-import os
-import sys
 import platform
 import json
-from typing import List
 
 from hwscan.scanners.base import BaseScanner
 from hwscan.core.models import GPUInfo, GPUDevice

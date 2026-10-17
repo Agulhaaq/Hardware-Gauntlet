@@ -2,8 +2,7 @@
 
 import copy
 import re
-from typing import List
-from hwscan.core.models import HardwareReport, NetworkInterface, PhysicalDisk
+from hwscan.core.models import HardwareReport
 
 
 def mask_ip(ip: str) -> str:
@@ -41,31 +40,31 @@ def scrub_pii_text(text: str) -> str:
 
 def anonymize_report(report: HardwareReport) -> HardwareReport:
     """Create a deep copy of HardwareReport with all PII and sensitive identifiers sanitized."""
-    anon = copy.deepcopy(report)
+    anonymized_report = copy.deepcopy(report)
 
     # 1. System Info
-    anon.system.hostname = "DESKTOP-ANONYMIZED"
+    anonymized_report.system.hostname = "DESKTOP-ANONYMIZED"
 
     # 2. Motherboard
-    anon.motherboard.serial_number = "SERIAL-REDACTED"
+    anonymized_report.motherboard.serial_number = "SERIAL-REDACTED"
 
     # 3. Storage
-    for disk in anon.storage.physical_disks:
+    for disk in anonymized_report.storage.physical_disks:
         disk.serial_number = "SERIAL-REDACTED"
-    for part in anon.storage.partitions:
+    for part in anonymized_report.storage.partitions:
         part.mountpoint = scrub_pii_text(part.mountpoint)
 
     # 4. Network
-    anon.network.hostname = "DESKTOP-ANONYMIZED"
-    anon.network.default_gateway = mask_ip(anon.network.default_gateway)
-    for iface in anon.network.interfaces:
+    anonymized_report.network.hostname = "DESKTOP-ANONYMIZED"
+    anonymized_report.network.default_gateway = mask_ip(anonymized_report.network.default_gateway)
+    for iface in anonymized_report.network.interfaces:
         iface.mac_address = mask_mac(iface.mac_address)
         iface.ipv4 = [mask_ip(ip) for ip in iface.ipv4]
         iface.ipv6 = [mask_ip(ip) for ip in iface.ipv6]
 
     # 5. Warnings
-    for w in anon.warnings:
+    for w in anonymized_report.warnings:
         w.title = scrub_pii_text(w.title)
         w.description = scrub_pii_text(w.description)
 
-    return anon
+    return anonymized_report

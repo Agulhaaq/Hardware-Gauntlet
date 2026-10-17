@@ -1,5 +1,4 @@
-"""Markdown Report Exporter for Hardware Gauntlet."""
-
+import os
 from hwscan.core.models import HardwareReport
 from hwscan.core.utils import format_bytes, format_hz
 
@@ -8,17 +7,15 @@ class MarkdownReporter:
     """Generates clean GitHub Flavored Markdown diagnostic reports."""
 
     def to_markdown(self, report: HardwareReport, anonymize: bool = False) -> str:
-        rep = report
         if anonymize:
             from hwscan.core.anonymizer import anonymize_report
-            rep = anonymize_report(report)
+            report = anonymize_report(report)
         md = []
         md.append(f"# ⚡ Hardware Gauntlet Diagnostic Report")
-        md.append(f"**Generated:** {rep.system.timestamp}  ")
-        md.append(f"**Host:** `{rep.system.hostname}` | **OS:** {rep.system.os_name} ({rep.system.os_arch})  ")
-        md.append(f"**Health Score:** **{rep.health_score} / 100**  ")
+        md.append(f"**Generated:** {report.system.timestamp}  ")
+        md.append(f"**Host:** `{report.system.hostname}` | **OS:** {report.system.os_name} ({report.system.os_arch})  ")
+        md.append(f"**Health Score:** **{report.health_score} / 100**  ")
         md.append("")
-        report = rep
 
         # Diagnostics Warnings
         if report.warnings:
@@ -98,7 +95,6 @@ class MarkdownReporter:
         return "\n".join(md)
 
     def write_file(self, report: HardwareReport, filepath: str, anonymize: bool = False) -> None:
-        import os
         parent = os.path.dirname(os.path.abspath(filepath))
         if parent:
             os.makedirs(parent, exist_ok=True)

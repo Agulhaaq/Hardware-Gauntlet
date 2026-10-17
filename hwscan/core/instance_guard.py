@@ -63,15 +63,21 @@ def focus_window(hwnd: int) -> None:
 
 
 def release_single_instance_lock() -> None:
-    """Release and close the single-instance mutex handle if held."""
+    """Release and close the single-instance mutex handle or lock file if held."""
     global _MUTEX_HANDLE
-    if sys.platform == "win32" and _MUTEX_HANDLE:
-        try:
-            import ctypes
-            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            kernel32.CloseHandle(_MUTEX_HANDLE)
-        except Exception:
-            pass
+    if _MUTEX_HANDLE is not None:
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                kernel32.CloseHandle(_MUTEX_HANDLE)
+            except Exception:
+                pass
+        else:
+            try:
+                _MUTEX_HANDLE.close()
+            except Exception:
+                pass
         _MUTEX_HANDLE = None
 
 
@@ -90,9 +96,11 @@ def acquire_single_instance_lock(window_title: str = WINDOW_TITLE) -> bool:
             import ctypes
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
+            # Named Win32 Mutex: shared across all processes in the current Windows logon session
             mutex_name = "Local\\HardwareGauntlet_SingleInstance_Mutex_v1"
             _MUTEX_HANDLE = kernel32.CreateMutexW(None, False, mutex_name)
             last_error = kernel32.GetLastError()
+            # Win32 ERROR_ALREADY_EXISTS (183): Mutex exists; another instance already holds the primary lock
             ERROR_ALREADY_EXISTS = 183
 
             if last_error == ERROR_ALREADY_EXISTS:
@@ -105,7 +113,7 @@ def acquire_single_instance_lock(window_title: str = WINDOW_TITLE) -> bool:
         except Exception:
             return True
     else:
-        # Non-Windows lockfile with fcntl
+        # Non-Windows lockfile with non-blocking advisory kernel lock (fcntl)
         lock_file = os.path.join(tempfile.gettempdir(), "hardware_gauntlet_instance.lock")
         try:
             import fcntl

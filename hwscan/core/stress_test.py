@@ -8,7 +8,6 @@ import os
 import sys
 import time
 import math
-import shutil
 import hashlib
 import tempfile
 import threading
@@ -29,7 +28,6 @@ class StressTestEngine:
         self._stop_event = threading.Event()
         self._telemetry_callback: Optional[Callable[[Dict[str, Any]], None]] = None
         self._completion_callback: Optional[Callable[[Dict[str, Any]], None]] = None
-        self._worker_threads = []
         self._ram_errors = 0
         self._disk_write_speed = 0.0
         self._disk_read_speed = 0.0

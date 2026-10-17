@@ -2,7 +2,7 @@
 
 import os
 import json
-from typing import Dict, Any, Optional
+from typing import Dict, Optional
 
 _CURRENT_LOCALE = "en"
 _TRANSLATIONS: Dict[str, Dict[str, str]] = {}

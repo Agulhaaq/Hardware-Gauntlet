@@ -4,7 +4,6 @@ import os
 import sys
 import platform
 import subprocess
-import shutil
 from typing import Optional, List, Union
 
 

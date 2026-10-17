@@ -8,7 +8,7 @@ import os
 import csv
 import time
 import threading
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any
 
 try:
     import psutil
@@ -112,6 +112,7 @@ class SensorFlightRecorder:
                         mem_used_mb = round(mem.used / (1024 * 1024), 1)
 
                         curr_disk = psutil.disk_io_counters()
+                        # Calculate throughput delta; enforce minimum 1ms denominator to guard against zero-division
                         dt = max(0.001, now - prev_time)
                         if prev_disk and curr_disk:
                             read_bytes = curr_disk.read_bytes - prev_disk.read_bytes

@@ -6,11 +6,9 @@ Provides deep physical hardware diagnostics and optimization for laptops and des
 - Solid-State Drive (SSD) Over-Provisioning Audit and Hardware ReTRIM Optimization
 """
 
-import os
-import sys
 import shutil
 import subprocess
-from typing import Dict, Any, Callable, Optional, List, Tuple
+from typing import Dict, Any, Callable, Optional
 
 import psutil
 

@@ -12,7 +12,6 @@ Engineered with:
 import os
 import sys
 import platform
-import json
 import time
 import math
 import subprocess
@@ -20,7 +19,7 @@ import webbrowser
 import threading
 import inspect
 import psutil
-from typing import Optional, Dict, Any, Callable, List, Tuple
+from typing import Optional, Dict, Any, Callable, Tuple
 
 from PIL import Image, ImageDraw, ImageTk
 
@@ -61,8 +60,7 @@ from hwscan.core.physical_maintenance import (
     generate_physical_maintenance_guide,
     get_fan_and_heatsink_cleaning_protocol,
     get_thermal_repasting_advisor,
-    get_peripherals_and_ports_hygiene_guide,
-    run_physical_maintenance_suite
+    get_peripherals_and_ports_hygiene_guide
 )
 from hwscan.core.startup_service_tuner import (
     audit_startup_applications,
@@ -70,7 +68,6 @@ from hwscan.core.startup_service_tuner import (
     audit_power_and_latency_profiles,
     run_startup_optimization_suite
 )
-from hwscan import __version__
 
 from hwscan.assets_data import LOGO_WHITE_B64, LOGO_BLACK_B64
 

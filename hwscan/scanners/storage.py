@@ -1,10 +1,8 @@
 """Storage (Physical Disks & Partitions) Scanner for Hardware Gauntlet."""
 
-import os
 import sys
 import platform
 import json
-from typing import List
 
 try:
     import psutil
