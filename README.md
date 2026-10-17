@@ -281,9 +281,9 @@ python -m venv .venv
 # On macOS / Linux:
 source .venv/bin/activate
 
-# 3. Install dependencies in editable mode
-pip install -e .
-pip install pytest
+# 3. Install dependencies in editable mode (including dev tooling)
+pip install -e ".[dev]"
+# Alternatively: pip install -r requirements.txt && pip install pytest
 ```
 
 ### 3. Launching the Application
