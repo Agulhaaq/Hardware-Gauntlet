@@ -94,7 +94,8 @@ class ConsoleReporter:
         if report.memory.modules:
             dimm_strs = []
             for m in report.memory.modules:
-                dimm_strs.append(f"[{m.bank_label}]: {m.capacity_formatted} {m.memory_type} @ {m.speed_mhz}MHz ({m.manufacturer} {m.part_number})")
+                speed_part = f" @ {m.speed_mhz}MHz" if m.speed_mhz and m.speed_mhz > 0 else ""
+                dimm_strs.append(f"[{m.bank_label}]: {m.capacity_formatted} {m.memory_type}{speed_part} ({m.manufacturer} {m.part_number})")
             cpu_table.add_row("Memory Sticks", "\n".join(dimm_strs))
 
         c.print(cpu_table)
@@ -197,7 +198,8 @@ class ConsoleReporter:
         print(f"      Cores: {report.cpu.physical_cores} Physical / {report.cpu.logical_cores} Threads | Usage: {report.cpu.current_usage_percent}%")
         print(f"\n[RAM] Total: {format_bytes(report.memory.total_bytes)} | Used: {format_bytes(report.memory.used_bytes)} ({report.memory.percent}%)")
         for m in report.memory.modules:
-            print(f"      - {m.bank_label}: {m.capacity_formatted} {m.memory_type} @ {m.speed_mhz}MHz ({m.manufacturer})")
+            speed_part = f" @ {m.speed_mhz}MHz" if m.speed_mhz and m.speed_mhz > 0 else ""
+            print(f"      - {m.bank_label}: {m.capacity_formatted} {m.memory_type}{speed_part} ({m.manufacturer})")
         print(f"\n[GPU]")
         for dev in report.gpu.devices:
             print(f"      - {dev.name} ({dev.vendor}) | VRAM: {dev.vram_formatted} | Driver: {dev.driver_version}")

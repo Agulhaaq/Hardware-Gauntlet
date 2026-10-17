@@ -133,7 +133,7 @@ class PhysicalDisk:
     size_bytes: int = 0
     size_formatted: str = ""
     serial_number: str = "Unknown"
-    smart_status: str = "Healthy"
+    smart_status: str = "Unknown"
     wear_percent: Optional[float] = None
     tbw_written_tb: Optional[float] = None
     power_on_hours: Optional[int] = None

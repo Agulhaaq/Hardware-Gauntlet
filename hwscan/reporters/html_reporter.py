@@ -89,12 +89,13 @@ class HTMLReporter:
 
         dimm_rows = ""
         for m in report.memory.modules:
+            speed_str = f"{m.speed_mhz} MHz" if m.speed_mhz and m.speed_mhz > 0 else "N/A"
             dimm_rows += f"""
             <tr>
                 <td style="font-weight: 600;">{m.bank_label}</td>
                 <td>{m.capacity_formatted}</td>
                 <td><span class="badge badge-gray">{m.memory_type}</span></td>
-                <td>{m.speed_mhz} MHz</td>
+                <td>{speed_str}</td>
                 <td>{m.manufacturer}</td>
                 <td><code>{m.part_number}</code></td>
             </tr>

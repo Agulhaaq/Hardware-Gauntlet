@@ -55,7 +55,8 @@ class MarkdownReporter:
             md.append("| Slot | Capacity | Type | Speed | Manufacturer | Part Number |")
             md.append("| :--- | :--- | :--- | :--- | :--- | :--- |")
             for m in report.memory.modules:
-                md.append(f"| {m.bank_label} | {m.capacity_formatted} | {m.memory_type} | {m.speed_mhz} MHz | {m.manufacturer} | {m.part_number} |")
+                speed_str = f"{m.speed_mhz} MHz" if m.speed_mhz and m.speed_mhz > 0 else "N/A"
+                md.append(f"| {m.bank_label} | {m.capacity_formatted} | {m.memory_type} | {speed_str} | {m.manufacturer} | {m.part_number} |")
         md.append("")
 
         # Graphics (GPU)

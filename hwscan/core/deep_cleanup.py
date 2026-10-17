@@ -27,6 +27,7 @@ def clean_component_store(log_fn: Optional[Callable[[str], None]] = None) -> Dic
     log(f"Starting Component Store Optimization [{os_type.upper()}]...")
 
     admin = is_admin()
+    total_freed = 0
 
     if os_type == "windows":
         if not admin:
@@ -35,11 +36,14 @@ def clean_component_store(log_fn: Optional[Callable[[str], None]] = None) -> Dic
             wu_dir = "C:\\Windows\\SoftwareDistribution\\Download"
             if os.path.exists(wu_dir):
                 bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(wu_dir)
+                total_freed += bytes_freed
                 log(f"Cleared accessible update cache: {format_bytes(bytes_freed)} ({files_removed} files).")
             return {
                 "category": "component_store",
                 "status": "requires_elevation",
                 "admin": False,
+                "freed_bytes": total_freed,
+                "freed_str": format_bytes(total_freed),
                 "success": True
             }
 
@@ -84,6 +88,7 @@ def clean_component_store(log_fn: Optional[Callable[[str], None]] = None) -> Dic
         upd_cache = "/Library/Updates"
         if os.path.exists(upd_cache) and admin:
             bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(upd_cache)
+            total_freed += bytes_freed
             log(f"Cleared macOS update staging cache: {format_bytes(bytes_freed)}.")
         else:
             log("macOS software catalog verified.")
@@ -91,6 +96,8 @@ def clean_component_store(log_fn: Optional[Callable[[str], None]] = None) -> Dic
     return {
         "category": "component_store",
         "admin": admin,
+        "freed_bytes": total_freed,
+        "freed_str": format_bytes(total_freed),
         "success": True
     }
 

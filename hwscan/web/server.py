@@ -5,6 +5,7 @@ import time
 import secrets
 import html as html_lib
 import re
+import threading
 from collections import defaultdict
 from typing import Optional, Dict, List
 from http.server import HTTPServer, BaseHTTPRequestHandler
@@ -221,8 +222,8 @@ PORTAL_HTML = """<!DOCTYPE html>
                 </ul>
                 <a href="/install.ps1" download="install.ps1" class="btn-download">Download Windows Script</a>
                 <div class="cmd-box">
-                    <span>irm http://localhost:8080/install.ps1 | iex</span>
-                    <button class="copy-btn" onclick="copyText('irm http://localhost:8080/install.ps1 | iex')">Copy</button>
+                    <span>irm {{SERVER_URL}}/install.ps1 | iex</span>
+                    <button class="copy-btn" onclick="copyText('irm {{SERVER_URL}}/install.ps1 | iex')">Copy</button>
                 </div>
             </div>
 
@@ -243,8 +244,8 @@ PORTAL_HTML = """<!DOCTYPE html>
                 </ul>
                 <a href="/install.sh" download="install.sh" class="btn-download">Download macOS Script</a>
                 <div class="cmd-box">
-                    <span>curl -fsSL http://localhost:8080/install.sh | bash</span>
-                    <button class="copy-btn" onclick="copyText('curl -fsSL http://localhost:8080/install.sh | bash')">Copy</button>
+                    <span>curl -fsSL {{SERVER_URL}}/install.sh | bash</span>
+                    <button class="copy-btn" onclick="copyText('curl -fsSL {{SERVER_URL}}/install.sh | bash')">Copy</button>
                 </div>
             </div>
 
@@ -265,8 +266,8 @@ PORTAL_HTML = """<!DOCTYPE html>
                 </ul>
                 <a href="/install.sh" download="install.sh" class="btn-download">Download Linux Script</a>
                 <div class="cmd-box">
-                    <span>curl -fsSL http://localhost:8080/install.sh | bash</span>
-                    <button class="copy-btn" onclick="copyText('curl -fsSL http://localhost:8080/install.sh | bash')">Copy</button>
+                    <span>curl -fsSL {{SERVER_URL}}/install.sh | bash</span>
+                    <button class="copy-btn" onclick="copyText('curl -fsSL {{SERVER_URL}}/install.sh | bash')">Copy</button>
                 </div>
             </div>
         </div>
@@ -363,8 +364,10 @@ PORTAL_HTML = """<!DOCTYPE html>
 
 # IP-based sliding window rate limiter: client_ip -> list of timestamps
 _RATE_LIMITS: Dict[str, List[float]] = defaultdict(list)
+_RATE_LIMIT_LOCK = threading.Lock()
 RATE_LIMIT_WINDOW = 60.0  # seconds
 RATE_LIMIT_MAX = 60       # requests per window
+RATE_LIMIT_MAX_TRACKED_IPS = 10000  # Cap table size against memory exhaustion DoS
 
 
 class ThreadedHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
@@ -381,16 +384,30 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
     json_reporter = JSONReporter()
     auth_token: Optional[str] = None
 
+    def _write_body(self, data: bytes):
+        """Send response body only if method is not HEAD (RFC 7231 compliance)."""
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
     def _check_rate_limit(self) -> bool:
         client_ip = self.client_address[0]
         now = time.time()
-        timestamps = _RATE_LIMITS[client_ip]
-        # Prune old timestamps
-        _RATE_LIMITS[client_ip] = [t for t in timestamps if now - t < RATE_LIMIT_WINDOW]
-        if len(_RATE_LIMITS[client_ip]) >= RATE_LIMIT_MAX:
-            return False
-        _RATE_LIMITS[client_ip].append(now)
-        return True
+        with _RATE_LIMIT_LOCK:
+            # Memory exhaustion protection: if table grows large, evict dead IP entries
+            if len(_RATE_LIMITS) > RATE_LIMIT_MAX_TRACKED_IPS:
+                stale_ips = [ip for ip, ts in _RATE_LIMITS.items() if not ts or (now - ts[-1] >= RATE_LIMIT_WINDOW)]
+                for ip in stale_ips:
+                    _RATE_LIMITS.pop(ip, None)
+
+            timestamps = _RATE_LIMITS[client_ip]
+            # Prune old timestamps
+            pruned = [t for t in timestamps if now - t < RATE_LIMIT_WINDOW]
+            if len(pruned) >= RATE_LIMIT_MAX:
+                _RATE_LIMITS[client_ip] = pruned
+                return False
+            pruned.append(now)
+            _RATE_LIMITS[client_ip] = pruned
+            return True
 
     def _send_security_headers(self, content_type: str = "text/html; charset=utf-8"):
         self.send_header("Content-Type", content_type)
@@ -430,7 +447,7 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
             self.send_response(429)
             self._send_security_headers("application/json; charset=utf-8")
             self.end_headers()
-            self.wfile.write(b'{"error": "Too Many Requests - Rate limit exceeded"}')
+            self._write_body(b'{"error": "Too Many Requests - Rate limit exceeded"}')
             return
 
         parsed = urlparse(self.path)
@@ -441,7 +458,7 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
                 self.send_response(401)
                 self._send_security_headers("text/html; charset=utf-8")
                 self.end_headers()
-                self.wfile.write(b"<!DOCTYPE html><html><body><h1>401 Unauthorized</h1><p>Authentication token required. Provide ?token=... or Authorization: Bearer ... header.</p></body></html>")
+                self._write_body(b"<!DOCTYPE html><html><body><h1>401 Unauthorized</h1><p>Authentication token required. Provide ?token=... or Authorization: Bearer ... header.</p></body></html>")
                 return
             self._handle_home(parsed)
         elif path in ("/api/scan", "/export/html", "/export/json"):
@@ -449,7 +466,7 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
                 self.send_response(401)
                 self._send_security_headers("application/json; charset=utf-8")
                 self.end_headers()
-                self.wfile.write(b'{"error": "Unauthorized. Provide valid Authorization header or ?token=..."}')
+                self._write_body(b'{"error": "Unauthorized. Provide valid Authorization header or ?token=..."}')
                 return
             if path == "/api/scan":
                 self._handle_api_scan()
@@ -465,7 +482,7 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
             self.send_response(404)
             self._send_security_headers("application/json; charset=utf-8")
             self.end_headers()
-            self.wfile.write(b'{"error": "Endpoint Not Found"}')
+            self._write_body(b'{"error": "Endpoint Not Found"}')
 
     def do_HEAD(self):
         self.do_GET()
@@ -484,11 +501,21 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
         self._send_security_headers("application/json; charset=utf-8")
         self.send_header("Allow", "GET, HEAD")
         self.end_headers()
-        self.wfile.write(b'{"error": "Method Not Allowed. Only GET and HEAD requests are supported."}')
+        self._write_body(b'{"error": "Method Not Allowed. Only GET and HEAD requests are supported."}')
 
     def _handle_home(self, parsed_url):
         report = self.engine.run_full_scan()
         html = PORTAL_HTML
+
+        # Resolve server base URL dynamically for multi-host and custom-port deployments
+        host_hdr = self.headers.get("Host")
+        if host_hdr:
+            clean_host = re.sub(r'[^a-zA-Z0-9.\-:]', '', host_hdr)
+        else:
+            clean_host = f"localhost:{self.server.server_port}"
+        server_url = f"http://{clean_host}"
+        html = html.replace("{{SERVER_URL}}", html_lib.escape(server_url))
+
         html = html.replace("{{HOSTNAME}}", html_lib.escape(report.system.hostname))
         html = html.replace("{{OS_NAME}}", html_lib.escape(f"{report.system.os_name} ({report.system.os_arch})"))
         html = html.replace("{{CPU_MODEL}}", html_lib.escape(report.cpu.model))
@@ -507,7 +534,7 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self._send_security_headers("text/html; charset=utf-8")
         self.end_headers()
-        self.wfile.write(html.encode("utf-8"))
+        self._write_body(html.encode("utf-8"))
 
     def _handle_api_scan(self):
         report = self.engine.run_full_scan()
@@ -515,7 +542,7 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self._send_security_headers("application/json; charset=utf-8")
         self.end_headers()
-        self.wfile.write(data.encode("utf-8"))
+        self._write_body(data.encode("utf-8"))
 
     def _handle_export_html(self):
         report = self.engine.run_full_scan()
@@ -525,7 +552,7 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
         self._send_security_headers("text/html; charset=utf-8")
         self.send_header("Content-Disposition", f"attachment; filename=hardware-report-{clean_host}.html")
         self.end_headers()
-        self.wfile.write(html.encode("utf-8"))
+        self._write_body(html.encode("utf-8"))
 
     def _handle_export_json(self):
         report = self.engine.run_full_scan()
@@ -535,7 +562,7 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
         self._send_security_headers("application/json; charset=utf-8")
         self.send_header("Content-Disposition", f"attachment; filename=hardware-report-{clean_host}.json")
         self.end_headers()
-        self.wfile.write(data.encode("utf-8"))
+        self._write_body(data.encode("utf-8"))
 
     def _handle_install_ps1(self):
         script = """# Hardware Gauntlet Standalone Portable Windows Runner (Zero Installation)
@@ -553,7 +580,7 @@ if (Get-Command python -ErrorAction SilentlyContinue) {
         self.send_response(200)
         self._send_security_headers("text/plain; charset=utf-8")
         self.end_headers()
-        self.wfile.write(script.encode("utf-8"))
+        self._write_body(script.encode("utf-8"))
 
     def _handle_install_sh(self):
         script = """#!/usr/bin/env bash
@@ -571,7 +598,7 @@ fi
         self.send_response(200)
         self._send_security_headers("text/plain; charset=utf-8")
         self.end_headers()
-        self.wfile.write(script.encode("utf-8"))
+        self._write_body(script.encode("utf-8"))
 
 
 def start_server(

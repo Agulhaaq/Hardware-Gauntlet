@@ -12,6 +12,7 @@ import zipfile
 import hashlib
 import urllib.request
 import urllib.parse
+import re
 from dataclasses import dataclass, field, asdict
 from typing import Optional, List, Dict, Any, Tuple, Callable
 
@@ -333,9 +334,18 @@ def download_and_apply_patch(
     if parsed_patch.scheme.lower() != "https":
         return False, f"Insecure patch download URL scheme: {parsed_patch.scheme or 'unknown'}. Only HTTPS is permitted."
 
-    t_dir = temp_dir or os.path.join(get_base_directory(), ".tmp_update")
+    # Validate version against path traversal / illegal characters
+    clean_ver = manifest.version.strip()
+    if not clean_ver or not re.match(r'^[a-zA-Z0-9.\-_]+$', clean_ver):
+        return False, "Invalid or unsafe version string in manifest."
+
+    t_dir = os.path.abspath(temp_dir or os.path.join(get_base_directory(), ".tmp_update"))
     os.makedirs(t_dir, exist_ok=True)
-    dl_path = os.path.join(t_dir, f"patch-{manifest.version}.zip")
+    dl_path = os.path.abspath(os.path.join(t_dir, f"patch-{clean_ver}.zip"))
+
+    # Strict boundary check
+    if not dl_path.startswith(t_dir + os.sep):
+        return False, "Patch download path escapes temporary directory boundary."
 
     try:
         log(f"Downloading patch from {manifest.patch_url}...")

@@ -57,9 +57,9 @@ class SecurityScanner(BaseScanner):
             # Fallback fast powershell query with short timeout (max 2s)
             try:
                 virt = run_command(
-                    "powershell.exe -NoProfile -Command \"(Get-CimInstance Win32_Processor | Select-Object -First 1).VirtualizationFirmwareEnabled\"",
+                    ["powershell.exe", "-NoProfile", "-Command", "(Get-CimInstance Win32_Processor | Select-Object -First 1).VirtualizationFirmwareEnabled"],
                     timeout=2,
-                    shell=True
+                    shell=False
                 ).strip()
                 if virt.lower() == "true":
                     info.virtualization_enabled = True

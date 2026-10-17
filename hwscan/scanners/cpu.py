@@ -25,8 +25,12 @@ class CPUScanner(BaseScanner):
         if psutil:
             try:
                 info.current_usage_percent = psutil.cpu_percent(interval=0.1)
-                info.physical_cores = psutil.cpu_count(logical=False) or 1
-                info.logical_cores = psutil.cpu_count(logical=True) or 1
+                phys = psutil.cpu_count(logical=False)
+                if phys:
+                    info.physical_cores = phys
+                logical = psutil.cpu_count(logical=True)
+                if logical:
+                    info.logical_cores = logical
             except Exception:
                 pass
 
@@ -39,6 +43,12 @@ class CPUScanner(BaseScanner):
             self._scan_macos(info)
         else:
             info.model = platform.processor() or "Generic CPU"
+
+        # Final sanity fallbacks: VM/cloud instances without physical topology inherit logical cores
+        if not info.physical_cores or info.physical_cores <= 0:
+            info.physical_cores = info.logical_cores if (info.logical_cores and info.logical_cores > 0) else 1
+        if not info.logical_cores or info.logical_cores <= 0:
+            info.logical_cores = info.physical_cores or 1
 
         return info
 
@@ -88,9 +98,9 @@ class CPUScanner(BaseScanner):
                 wmi_vendor = data.get("Manufacturer", "").strip()
                 if wmi_vendor:
                     info.vendor = wmi_vendor
-                if not info.physical_cores and data.get("NumberOfCores"):
+                if data.get("NumberOfCores"):
                     info.physical_cores = int(data.get("NumberOfCores"))
-                if not info.logical_cores and data.get("NumberOfLogicalProcessors"):
+                if data.get("NumberOfLogicalProcessors"):
                     info.logical_cores = int(data.get("NumberOfLogicalProcessors"))
 
                 speed = data.get("MaxClockSpeed")

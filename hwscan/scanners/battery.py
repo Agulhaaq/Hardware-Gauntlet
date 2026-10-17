@@ -49,8 +49,13 @@ class BatteryScanner(BaseScanner):
                 data = json.loads(out)
                 items = data.get("SPPowerDataType", [])
                 for item in items:
-                    info.cycle_count = item.get("sppower_battery_cycle_count")
-                    info.health_status = item.get("sppower_battery_health", "Normal")
+                    if "sppower_battery_cycle_count" in item and item["sppower_battery_cycle_count"] is not None:
+                        try:
+                            info.cycle_count = int(item["sppower_battery_cycle_count"])
+                        except (ValueError, TypeError):
+                            pass
+                    if "sppower_battery_health" in item and item["sppower_battery_health"]:
+                        info.health_status = str(item["sppower_battery_health"]).strip()
             except Exception:
                 pass
 

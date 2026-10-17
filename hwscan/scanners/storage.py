@@ -84,7 +84,7 @@ class StorageScanner(BaseScanner):
                     disk.media_type = str(item.get("MediaType") or "SSD").strip()
                     disk.interface_type = str(item.get("BusType") or "NVMe").strip()
                     disk.serial_number = str(item.get("SerialNumber") or "Unknown").strip()
-                    disk.smart_status = str(item.get("HealthStatus") or "Healthy").strip()
+                    disk.smart_status = str(item.get("HealthStatus") or "Unknown").strip()
                     sz = item.get("Size")
                     if sz:
                         disk.size_bytes = int(sz)
@@ -121,7 +121,7 @@ class StorageScanner(BaseScanner):
                     disk.interface_type = item.get("InterfaceType", "SCSI/SATA").strip()
                     disk.media_type = item.get("MediaType", "Fixed Disk").strip()
                     disk.serial_number = item.get("SerialNumber", "Unknown").strip()
-                    disk.smart_status = item.get("Status", "OK").strip()
+                    disk.smart_status = item.get("Status", "Unknown").strip()
                     sz = item.get("Size")
                     if sz:
                         disk.size_bytes = int(sz)

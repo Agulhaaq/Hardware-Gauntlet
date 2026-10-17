@@ -34,8 +34,8 @@ def detect_chassis_form_factor() -> str:
     if sys.platform == "win32":
         try:
             import subprocess
-            cmd = "powershell -NoProfile -Command \"(Get-CimInstance -ClassName Win32_SystemEnclosure).ChassisTypes[0]\""
-            res = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=3)
+            cmd = ["powershell", "-NoProfile", "-Command", "(Get-CimInstance -ClassName Win32_SystemEnclosure).ChassisTypes[0]"]
+            res = subprocess.run(cmd, shell=False, capture_output=True, text=True, timeout=3)
             val = res.stdout.strip()
             if val in ("8", "9", "10", "11", "12", "14", "30", "31", "32"):  # Laptop / Notebook / Subnotebook / Convertible
                 return "LAPTOP"

@@ -40,6 +40,7 @@ def _safe_remove_dir_contents(folder_path: str, max_depth: int = 4) -> Tuple[int
     files_removed = 0
     dirs_removed = 0
 
+    folder_path = os.path.normpath(folder_path)
     if not os.path.exists(folder_path) or not os.path.isdir(folder_path):
         return 0, 0, 0
 

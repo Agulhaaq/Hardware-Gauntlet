@@ -76,8 +76,9 @@ class CSVReporter:
 
         for idx, mod in enumerate(mem.modules, start=1):
             slot_name = f"Slot {idx} ({mod.bank_label})"
+            speed_str = f"{mod.speed_mhz} MHz" if mod.speed_mhz and mod.speed_mhz > 0 else "N/A"
             rows.append(("Memory", slot_name, "Capacity", str(mod.capacity_formatted), f"{mod.capacity_bytes} bytes"))
-            rows.append(("Memory", slot_name, "Type", str(mod.memory_type), f"{mod.speed_mhz} MHz"))
+            rows.append(("Memory", slot_name, "Type", str(mod.memory_type), speed_str))
             rows.append(("Memory", slot_name, "Manufacturer", str(mod.manufacturer), ""))
             rows.append(("Memory", slot_name, "Part Number", str(mod.part_number), ""))
 

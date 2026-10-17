@@ -659,3 +659,215 @@ def test_edge_case_duplicate_submissions_and_rapid_invocations():
     assert len(results) == 8
     # All threads received the identical cached instance
     assert all(r is initial_report for r in results)
+
+
+def test_regression_patch_download_path_traversal_blocked():
+    """Security: Path traversal attempt in manifest.version is rejected."""
+    malicious_manifest = ChannelManifest(
+        version="../../traversal_exploit",
+        channel="stable",
+        release_date="2026-10-17",
+        min_app_version="1.0.0",
+        patch_url="https://example.com/patch.zip",
+        patch_sha256="abc123"
+    )
+    with tempfile.TemporaryDirectory() as t_dir:
+        success, msg = download_and_apply_patch(malicious_manifest, temp_dir=t_dir)
+        assert not success
+        assert "Invalid or unsafe version" in msg or "escapes temporary directory" in msg
+
+
+def test_regression_http_head_method_suppresses_body(test_server):
+    """Protocol / RFC 7231: HTTP HEAD must return headers without any response body."""
+    base_url, token = test_server
+    url = f"{base_url}/api/scan"
+    req = urllib.request.Request(url, method="HEAD")
+    req.add_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(req) as resp:
+        assert resp.status == 200
+        body = resp.read()
+        assert len(body) == 0, f"HEAD request should return empty body, got {len(body)} bytes"
+
+
+def test_regression_rate_limiter_stale_ip_eviction_and_lock():
+    """Security / DoS: Rate limiter prunes stale IPs when capacity threshold is exceeded."""
+    from hwscan.web.server import _RATE_LIMITS, _RATE_LIMIT_LOCK, RATE_LIMIT_MAX_TRACKED_IPS
+    
+    # Simulate high volume of distinct client IPs
+    with _RATE_LIMIT_LOCK:
+        for i in range(10050):
+            _RATE_LIMITS[f"10.0.{i // 256}.{i % 256}"] = [time.time() - 100.0]
+
+    # Creating a handler instance to trigger _check_rate_limit
+    class DummyHandler:
+        client_address = ("192.168.1.100", 12345)
+    
+    handler = DummyHandler()
+    res = HardwareServerHandler._check_rate_limit(handler)
+    assert res is True
+    # Table must have evicted stale entries and shrunk back below max tracked cap + buffer
+    with _RATE_LIMIT_LOCK:
+        assert len(_RATE_LIMITS) < 10050
+
+
+def test_regression_no_shell_true_in_core_modules():
+    """Security: Source audit confirms removal of shell=True from system, maintenance, tuner, security."""
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    target_files = [
+        os.path.join(base_dir, "hwscan", "core", "physical_maintenance.py"),
+        os.path.join(base_dir, "hwscan", "core", "startup_service_tuner.py"),
+        os.path.join(base_dir, "hwscan", "scanners", "security.py"),
+        os.path.join(base_dir, "hwscan", "scanners", "system.py"),
+    ]
+    for path in target_files:
+        with open(path, "r", encoding="utf-8") as f:
+            content = f.read()
+            assert "shell=True" not in content, f"Found insecure shell=True in {os.path.basename(path)}"
+
+
+def test_regression_portal_html_dynamic_server_url(test_server):
+    """Logic: Web portal embeds dynamic authority from Host header rather than hardcoded localhost:8080."""
+    base_url, token = test_server
+    url = f"{base_url}/"
+    req = urllib.request.Request(url, method="GET")
+    req.add_header("Authorization", f"Bearer {token}")
+    req.add_header("Host", "custom-host:9999")
+    with urllib.request.urlopen(req) as resp:
+        html = resp.read().decode("utf-8")
+        assert "http://custom-host:9999/install.ps1" in html
+        assert "http://custom-host:9999/install.sh" in html
+        assert "http://localhost:8080/install.ps1" not in html
+
+
+def test_regression_system_uptime_negative_boot_time_guard(monkeypatch):
+    """Logic: Clock skew or future boot time cannot cause negative uptime."""
+    from hwscan.scanners.system import SystemScanner
+    scanner = SystemScanner()
+    
+    # Mock boot_time in the future (NTP skew)
+    monkeypatch.setattr(time, "time", lambda: 1000.0)
+    import psutil
+    monkeypatch.setattr(psutil, "boot_time", lambda: 2000.0)
+    monkeypatch.setattr(scanner, "_fallback_uptime", lambda: 0.0)
+    
+    info = scanner.scan()
+    assert info.uptime_seconds >= 0.0
+
+
+def test_regression_ram_module_zero_mhz_formatted_as_na():
+    """Logic: Soldered/virtualized memory with 0 MHz is formatted as N/A or omitted, never 0 MHz."""
+    report = create_mock_report()
+    report.memory.modules = [
+        MemoryModule(bank_label="DIMM0", capacity_bytes=8*1024**3, capacity_formatted="8.0 GB", speed_mhz=0, memory_type="LPDDR5", manufacturer="Apple", part_number="SOLDERED")
+    ]
+    # 1. CSV
+    csv_rows = CSVReporter().to_rows(report)
+    dimm_row = next(r for r in csv_rows if r[1] == "Slot 1 (DIMM0)" and r[2] == "Type")
+    assert dimm_row[4] == "N/A"
+    assert "0 MHz" not in dimm_row[4]
+
+    # 2. Markdown
+    md_str = MarkdownReporter().to_markdown(report)
+    assert "| DIMM0 | 8.0 GB | LPDDR5 | N/A | Apple | SOLDERED |" in md_str
+    assert "0 MHz" not in md_str
+
+    # 3. HTML
+    html_str = HTMLReporter().to_html(report)
+    assert "<td>N/A</td>" in html_str
+    assert "<td>0 MHz</td>" not in html_str
+
+    # 4. Console
+    from hwscan.reporters.console import ConsoleReporter
+    import io
+    from contextlib import redirect_stdout
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        ConsoleReporter()._render_ascii(report, full=False)
+    out = buf.getvalue()
+    assert "@ 0MHz" not in out
+
+
+def test_regression_cpu_core_count_vm_fallback(monkeypatch):
+    """Logic: When psutil.cpu_count(logical=False) is None (VM), cores fallback to logical count, not 1."""
+    from hwscan.scanners.cpu import CPUScanner
+    scanner = CPUScanner()
+    import psutil
+    monkeypatch.setattr(psutil, "cpu_count", lambda logical=True: 16 if logical else None)
+    monkeypatch.setattr(scanner, "_scan_windows", lambda info: None)
+    monkeypatch.setattr(scanner, "_scan_linux", lambda info: None)
+    monkeypatch.setattr(scanner, "_scan_macos", lambda info: None)
+
+    info = scanner.scan()
+    assert info.logical_cores == 16
+    assert info.physical_cores == 16
+
+
+def test_regression_physical_disk_smart_status_defaults_unknown():
+    """Logic: Unqueried physical disks default to Unknown SMART status, not false Healthy."""
+    disk = PhysicalDisk(model="Virtual Disk", size_bytes=100*1024**3)
+    assert disk.smart_status == "Unknown"
+
+
+def test_regression_macos_battery_ac_adapter_loop_preservation():
+    """Logic: macOS battery info is not wiped out by subsequent AC adapter items in SPPowerDataType."""
+    from hwscan.scanners.battery import BatteryScanner
+    scanner = BatteryScanner()
+    info = BatteryInfo(has_battery=True)
+    mock_power_data = json.dumps({
+        "SPPowerDataType": [
+            {
+                "_name": "SPPowerDataType",
+                "sppower_battery_cycle_count": 142,
+                "sppower_battery_health": "Service Battery"
+            },
+            {
+                "_name": "sppower_ac_charger_information",
+                "sppower_ac_charger_family": "0x0085",
+                "sppower_ac_charger_id": "0x0000"
+            }
+        ]
+    })
+    import hwscan.scanners.battery
+    orig_run = hwscan.scanners.battery.run_command
+    try:
+        hwscan.scanners.battery.run_command = lambda *args, **kwargs: mock_power_data
+        scanner._scan_macos_battery(info)
+        assert info.cycle_count == 142
+        assert info.health_status == "Service Battery"
+    finally:
+        hwscan.scanners.battery.run_command = orig_run
+
+
+def test_regression_scrub_pii_text_forward_slash_windows_paths():
+    """Security / Privacy: Forward-slash Windows paths (Path.as_posix) are redacted properly."""
+    raw = "Traceback at C:/Users/johndoe/hardware/test.py"
+    scrubbed = scrub_pii_text(raw)
+    assert "Traceback at C:/Users/<REDACTED>/hardware/test.py" == scrubbed
+    assert "johndoe" not in scrubbed
+
+
+def test_regression_component_store_freed_bytes_tallied(monkeypatch):
+    """Logic: clean_component_store records freed_bytes from update cache cleanup."""
+    from hwscan.core.deep_cleanup import clean_component_store
+    import hwscan.core.deep_cleanup
+    monkeypatch.setattr(hwscan.core.deep_cleanup, "is_admin", lambda: False)
+    monkeypatch.setattr(hwscan.core.deep_cleanup, "get_current_os", lambda: "windows")
+    monkeypatch.setattr(os.path, "exists", lambda p: True if "SoftwareDistribution" in p else False)
+    monkeypatch.setattr(hwscan.core.deep_cleanup, "_safe_remove_dir_contents", lambda p: (1024 * 1024 * 250, 42, 5))
+
+    res = clean_component_store()
+    assert res.get("freed_bytes") == 1024 * 1024 * 250
+    assert "250.0 MB" in res.get("freed_str", "")
+
+
+def test_regression_safe_remove_dir_contents_normpath(tmp_path):
+    """Reliability: _safe_remove_dir_contents normalizes folder path before checking recursion depth."""
+    from hwscan.core.cleanup import _safe_remove_dir_contents
+    sub = tmp_path / "a" / "b"
+    sub.mkdir(parents=True)
+    f = sub / "test.txt"
+    f.write_text("data")
+
+    path_str = str(tmp_path).replace("\\", "/")
+    freed, files, dirs = _safe_remove_dir_contents(path_str, max_depth=4)
+    assert files >= 1

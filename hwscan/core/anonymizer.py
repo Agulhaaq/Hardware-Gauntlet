@@ -29,8 +29,8 @@ def scrub_pii_text(text: str) -> str:
     """Scrub local filesystem usernames and private paths from string."""
     if not text:
         return text
-    # Windows Users path: C:\Users\Username\... -> C:\Users\<REDACTED>\...
-    text = re.sub(r'([A-Za-z]:\\Users\\)[^\\]+', r'\1<REDACTED>', text, flags=re.IGNORECASE)
+    # Windows Users path: C:\Users\Username\... or C:/Users/Username/... -> <REDACTED>
+    text = re.sub(r'([A-Za-z]:[/\\]Users[/\\])[^/\\]+', r'\1<REDACTED>', text, flags=re.IGNORECASE)
     # Unix /home/username/... -> /home/<REDACTED>/...
     text = re.sub(r'(/home/)[^/]+', r'\1<REDACTED>', text)
     # macOS /Users/username/... -> /Users/<REDACTED>/...
