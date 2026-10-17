@@ -180,3 +180,30 @@ def test_insecure_update_scheme_rejection():
     dl_success, dl_msg = download_and_apply_patch(bad_manifest)
     assert not dl_success
     assert "Only HTTPS is permitted" in dl_msg
+
+
+def test_apply_patch_requires_checksum_or_sidecar(tmp_path):
+    patch_zip = tmp_path / "unsigned_patch.zip"
+    with zipfile.ZipFile(str(patch_zip), "w") as zf:
+        zf.writestr("hwscan/sample.py", "SAFE = True\n")
+        zf.writestr("patch_meta.json", json.dumps({"version": "1.0.2"}))
+
+    target_dir = str(tmp_path / "patches")
+
+    # 1. Reject without expected_sha256 and without sidecar
+    res, msg = apply_patch_bundle(str(patch_zip), expected_sha256="", target_dir=target_dir)
+    assert not res
+    assert "Security error" in msg
+
+    # 2. Accept with sidecar .sha256 file
+    hasher = hashlib.sha256()
+    hasher.update(patch_zip.read_bytes())
+    sha = hasher.hexdigest()
+
+    sidecar = tmp_path / "unsigned_patch.zip.sha256"
+    sidecar.write_text(f"{sha}  unsigned_patch.zip\n", encoding="utf-8")
+
+    res2, msg2 = apply_patch_bundle(str(patch_zip), expected_sha256="", target_dir=target_dir)
+    assert res2
+    assert "Patch applied successfully" in msg2
+

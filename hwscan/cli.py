@@ -160,6 +160,13 @@ def main():
     )
 
     parser.add_argument(
+        "--patch-sha256",
+        metavar="HEX_HASH",
+        default="",
+        help="Expected SHA-256 checksum for the hot-patch specified by --apply-patch"
+    )
+
+    parser.add_argument(
         "--rollback-patch",
         action="store_true",
         help="Rollback any active modular hot-patch to restore factory standalone binary"
@@ -209,7 +216,8 @@ def main():
             return
 
         if args.apply_patch:
-            success, msg = apply_patch_bundle(args.apply_patch, expected_sha256="")
+            sha = getattr(args, "patch_sha256", "") or ""
+            success, msg = apply_patch_bundle(args.apply_patch, expected_sha256=sha)
             print(f"[{'✓' if success else '!'}] {msg}")
             return
 

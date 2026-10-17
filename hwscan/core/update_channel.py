@@ -232,16 +232,31 @@ def create_patch_bundle(
 
 def apply_patch_bundle(
     patch_zip_path: str,
-    expected_sha256: str,
+    expected_sha256: str = "",
     target_dir: Optional[str] = None
 ) -> Tuple[bool, str]:
     """Validate checksum and extract patch ZIP into the active patch directory."""
     if not os.path.exists(patch_zip_path):
         return False, f"Patch file not found: {patch_zip_path}"
 
-    if expected_sha256:
-        if not verify_checksum(patch_zip_path, expected_sha256):
-            return False, f"Checksum verification failed for {os.path.basename(patch_zip_path)}"
+    clean_expected_sha = expected_sha256.strip().lower() if expected_sha256 else ""
+    if not clean_expected_sha:
+        # Check for sidecar hash file: <patch_zip_path>.sha256
+        sidecar_path = patch_zip_path + ".sha256"
+        if os.path.exists(sidecar_path):
+            try:
+                with open(sidecar_path, "r", encoding="utf-8") as f:
+                    content = f.read().strip()
+                    if content:
+                        clean_expected_sha = content.split()[0].lower()
+            except Exception:
+                pass
+
+    if not clean_expected_sha:
+        return False, f"Security error: SHA-256 checksum verification is required. Provide expected_sha256 or create '{os.path.basename(patch_zip_path)}.sha256'."
+
+    if not verify_checksum(patch_zip_path, clean_expected_sha):
+        return False, f"Checksum verification failed for {os.path.basename(patch_zip_path)}"
 
     dest_dir = target_dir or get_patch_directory()
     try:
