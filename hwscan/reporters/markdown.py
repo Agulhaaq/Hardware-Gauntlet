@@ -98,5 +98,9 @@ class MarkdownReporter:
         return "\n".join(md)
 
     def write_file(self, report: HardwareReport, filepath: str, anonymize: bool = False) -> None:
+        import os
+        parent = os.path.dirname(os.path.abspath(filepath))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
         with open(filepath, "w", encoding="utf-8") as f:
             f.write(self.to_markdown(report, anonymize=anonymize))

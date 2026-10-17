@@ -83,3 +83,13 @@ def test_root_executables_exist():
 
     assert os.path.exists(root_hg_exe), f"Missing {root_hg_exe}"
     assert os.path.getsize(root_hg_exe) > 10_000_000
+
+
+def test_cli_invalid_port():
+    result = subprocess.run(
+        [sys.executable, "-m", "hwscan.cli", "--web", "--port", "99999"],
+        capture_output=True,
+        text=True
+    )
+    assert result.returncode != 0
+    assert "Invalid port" in result.stdout or "Invalid port" in result.stderr

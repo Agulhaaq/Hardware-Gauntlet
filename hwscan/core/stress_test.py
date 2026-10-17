@@ -25,6 +25,7 @@ class StressTestEngine:
 
     def __init__(self):
         self._is_running = False
+        self._state_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._telemetry_callback: Optional[Callable[[Dict[str, Any]], None]] = None
         self._completion_callback: Optional[Callable[[Dict[str, Any]], None]] = None
@@ -158,10 +159,12 @@ class StressTestEngine:
         on_completion: Optional[Callable[[Dict[str, Any]], None]] = None
     ) -> None:
         """Start hardware stress test across selected subsystems in background threads."""
-        if self._is_running:
-            return
+        duration_seconds = max(1, duration_seconds)
+        with self._state_lock:
+            if self._is_running:
+                return
+            self._is_running = True
 
-        self._is_running = True
         self._stop_event.clear()
         self._telemetry_callback = on_telemetry
         self._completion_callback = on_completion
@@ -183,8 +186,9 @@ class StressTestEngine:
 
     def stop_test(self) -> None:
         """Signal all stress workers to stop immediately."""
-        self._stop_event.set()
-        self._is_running = False
+        with self._state_lock:
+            self._stop_event.set()
+            self._is_running = False
 
     def _cpu_worker(self) -> None:
         """Worker thread for maxing out a CPU core with mathematical load."""

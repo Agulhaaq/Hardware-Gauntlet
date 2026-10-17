@@ -32,6 +32,7 @@ class SensorFlightRecorder:
 
     def __init__(self):
         self._is_recording = False
+        self._lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
         self._filepath: Optional[str] = None
@@ -42,33 +43,35 @@ class SensorFlightRecorder:
 
     @property
     def is_recording(self) -> bool:
-        return self._is_recording
+        with self._lock:
+            return self._is_recording
 
     def start(self, filepath: str, interval_seconds: float = 1.0) -> None:
         """Start background flight recording to specified CSV filepath."""
-        if self._is_recording:
-            return
+        with self._lock:
+            if self._is_recording:
+                return
 
-        os.makedirs(os.path.dirname(os.path.abspath(filepath)), exist_ok=True)
-        self._filepath = filepath
-        self._stop_event.clear()
-        self._start_time = time.time()
-        self._sample_count = 0
-        self._max_cpu = 0.0
-        self._max_mem = 0.0
-        self._is_recording = True
+            os.makedirs(os.path.dirname(os.path.abspath(filepath)), exist_ok=True)
+            self._filepath = filepath
+            self._stop_event.clear()
+            self._start_time = time.time()
+            self._sample_count = 0
+            self._max_cpu = 0.0
+            self._max_mem = 0.0
+            self._is_recording = True
 
-        # Write header
-        with open(filepath, "w", newline="", encoding="utf-8") as f:
-            writer = csv.writer(f)
-            writer.writerow(self.CSV_HEADERS)
+            # Write header
+            with open(filepath, "w", newline="", encoding="utf-8") as f:
+                writer = csv.writer(f)
+                writer.writerow(self.CSV_HEADERS)
 
-        self._thread = threading.Thread(
-            target=self._record_loop,
-            args=(interval_seconds,),
-            daemon=True
-        )
-        self._thread.start()
+            self._thread = threading.Thread(
+                target=self._record_loop,
+                args=(interval_seconds,),
+                daemon=True
+            )
+            self._thread.start()
 
     def _record_loop(self, interval: float) -> None:
         prev_disk = psutil.disk_io_counters() if psutil else None
@@ -152,26 +155,27 @@ class SensorFlightRecorder:
 
     def stop(self) -> Dict[str, Any]:
         """Stop background flight recording and return summary statistics."""
-        if not self._is_recording:
+        with self._lock:
+            if not self._is_recording:
+                return {
+                    "filepath": self._filepath,
+                    "samples": self._sample_count,
+                    "duration_seconds": 0.0,
+                    "max_cpu_percent": self._max_cpu,
+                    "max_memory_percent": self._max_mem,
+                }
+
+            self._stop_event.set()
+            if self._thread and self._thread.is_alive():
+                self._thread.join(timeout=2.0)
+
+            duration = round(time.time() - self._start_time, 2)
+            self._is_recording = False
+
             return {
                 "filepath": self._filepath,
                 "samples": self._sample_count,
-                "duration_seconds": 0.0,
+                "duration_seconds": duration,
                 "max_cpu_percent": self._max_cpu,
                 "max_memory_percent": self._max_mem,
             }
-
-        self._stop_event.set()
-        if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=2.0)
-
-        duration = round(time.time() - self._start_time, 2)
-        self._is_recording = False
-
-        return {
-            "filepath": self._filepath,
-            "samples": self._sample_count,
-            "duration_seconds": duration,
-            "max_cpu_percent": self._max_cpu,
-            "max_memory_percent": self._max_mem,
-        }

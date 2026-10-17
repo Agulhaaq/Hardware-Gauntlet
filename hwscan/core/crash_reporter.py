@@ -51,6 +51,15 @@ def write_crash_dump(exc_type, exc_value, exc_tb, thread_name: Optional[str] = N
     try:
         with open(filepath, "w", encoding="utf-8") as f:
             f.write("\n".join(content))
+        # Keep directory bounded to newest 25 crash dumps
+        existing_logs = [os.path.join(crash_dir, f) for f in os.listdir(crash_dir) if f.startswith("crash_") and f.endswith(".log")]
+        if len(existing_logs) > 25:
+            existing_logs.sort(key=os.path.getmtime)
+            for old_log in existing_logs[:-25]:
+                try:
+                    os.remove(old_log)
+                except Exception:
+                    pass
     except Exception:
         pass
 

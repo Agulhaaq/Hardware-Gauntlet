@@ -80,3 +80,13 @@ def test_web_server_api_authorized_query_param(running_server):
         assert resp.status == 200
         data = json.loads(resp.read().decode("utf-8"))
         assert "health_score" in data
+
+
+def test_web_server_method_not_allowed(running_server):
+    # POST to GET-only endpoint returns 405 Method Not Allowed
+    req = urllib.request.Request(f"{running_server}/api/scan?token={TEST_TOKEN}", data=b"{}", method="POST")
+    with pytest.raises(urllib.error.HTTPError) as exc_info:
+        urllib.request.urlopen(req)
+    assert exc_info.value.code == 405
+    assert exc_info.value.headers.get("Allow") == "GET, HEAD"
+    assert exc_info.value.headers.get("X-Content-Type-Options") == "nosniff"

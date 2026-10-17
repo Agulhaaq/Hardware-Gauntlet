@@ -233,8 +233,15 @@ def main():
 
     # Web Server Mode
     if args.web:
+        if not (1 <= args.port <= 65535):
+            print(f"[!] Error: Invalid port '{args.port}'. Port must be an integer between 1 and 65535.")
+            sys.exit(1)
         from hwscan.web.server import start_server
-        start_server(host=args.host, port=args.port, auth_token=args.token)
+        try:
+            start_server(host=args.host, port=args.port, auth_token=args.token)
+        except Exception as ex:
+            print(f"[!] Web server failed to start: {ex}")
+            sys.exit(1)
         return
 
     # Desktop GUI Mode:

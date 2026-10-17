@@ -167,6 +167,10 @@ class CSVReporter:
         if anonymize:
             from hwscan.core.anonymizer import anonymize_report
             rep = anonymize_report(report)
+        import os
+        parent = os.path.dirname(os.path.abspath(filepath))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
         with open(filepath, "w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f, lineterminator="\n")
             writer.writerow(self.HEADERS)

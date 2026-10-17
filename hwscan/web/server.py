@@ -4,6 +4,7 @@ import os
 import sys
 import json
 import socket
+import socketserver
 import time
 import secrets
 import html as html_lib
@@ -370,9 +371,15 @@ RATE_LIMIT_WINDOW = 60.0  # seconds
 RATE_LIMIT_MAX = 60       # requests per window
 
 
+class ThreadedHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
+    """Multi-threaded HTTP Server ensuring slow or concurrent clients do not block other connections."""
+    daemon_threads = True
+
+
 class HardwareServerHandler(BaseHTTPRequestHandler):
     """Secure HTTP Request Handler for Hardware Gauntlet Web UI & API."""
 
+    timeout = 10.0  # 10s socket timeout prevents Slowloris DoS attacks
     engine = HardwareScannerEngine()
     html_reporter = HTMLReporter()
     json_reporter = JSONReporter()
@@ -459,7 +466,29 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
         elif path == "/install.sh":
             self._handle_install_sh()
         else:
-            self.send_error(404, "Endpoint Not Found")
+            self.send_response(404)
+            self._send_security_headers("application/json; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(b'{"error": "Endpoint Not Found"}')
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_POST(self):
+        self._send_method_not_allowed()
+
+    def do_PUT(self):
+        self._send_method_not_allowed()
+
+    def do_DELETE(self):
+        self._send_method_not_allowed()
+
+    def _send_method_not_allowed(self):
+        self.send_response(405)
+        self._send_security_headers("application/json; charset=utf-8")
+        self.send_header("Allow", "GET, HEAD")
+        self.end_headers()
+        self.wfile.write(b'{"error": "Method Not Allowed. Only GET and HEAD requests are supported."}')
 
     def _handle_home(self, parsed_url):
         report = self.engine.run_full_scan()
@@ -561,7 +590,7 @@ def start_server(
 
     HardwareServerHandler.auth_token = auth_token
 
-    server = HTTPServer((host, port), HardwareServerHandler)
+    server = ThreadedHTTPServer((host, port), HardwareServerHandler)
     token_url_suffix = f"?token={auth_token}" if auth_token else ""
     print(f"[*] Hardware Gauntlet Web Portal running at http://{host}:{port}/{token_url_suffix}")
     if auth_token:

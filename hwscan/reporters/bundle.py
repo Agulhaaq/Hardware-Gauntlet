@@ -11,6 +11,7 @@ import json
 import zipfile
 import datetime
 import platform
+import re
 from typing import Optional, Dict, Any
 
 from hwscan import __version__, __app_name__
@@ -129,7 +130,7 @@ class DiagnosticBundleReporter:
 
         if not output_zip:
             ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-            hname = rep.system.hostname or "Host"
+            hname = re.sub(r'[^a-zA-Z0-9_\-\.]', '_', rep.system.hostname or "Host")
             output_zip = f"HardwareGauntlet_Bundle_{hname}_{ts}.zip"
 
         output_zip = os.path.abspath(output_zip)
