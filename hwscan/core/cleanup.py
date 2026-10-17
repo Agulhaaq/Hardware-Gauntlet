@@ -168,14 +168,20 @@ def clean_storage(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, A
                 total_files += f
                 total_dirs += d
 
-        # User Cache (~/.cache)
-        user_cache = os.path.expanduser("~/.cache")
-        if os.path.exists(user_cache):
-            log("Purging user application cache (~/.cache)...")
-            b, f, d = _safe_remove_dir_contents(user_cache)
-            total_bytes += b
-            total_files += f
-            total_dirs += d
+        # User Application Caches (targeted safe directories)
+        linux_cache_dirs = [
+            os.path.expanduser("~/.cache/pip"),
+            os.path.expanduser("~/.cache/thumbnails"),
+            os.path.expanduser("~/.cache/mesa_shader_cache"),
+            os.path.expanduser("~/.cache/fontconfig"),
+        ]
+        for cdir in linux_cache_dirs:
+            if os.path.exists(cdir):
+                log(f"Purging safe application cache: {cdir}...")
+                b, f, d = _safe_remove_dir_contents(cdir)
+                total_bytes += b
+                total_files += f
+                total_dirs += d
 
         # Linux Trash
         trash_dir = os.path.expanduser("~/.local/share/Trash")
@@ -187,14 +193,19 @@ def clean_storage(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, A
             total_dirs += d
 
     elif os_type == "macos":
-        # macOS User Caches
-        mac_cache = os.path.expanduser("~/Library/Caches")
-        if os.path.exists(mac_cache):
-            log("Purging macOS user application caches (~/Library/Caches)...")
-            b, f, d = _safe_remove_dir_contents(mac_cache)
-            total_bytes += b
-            total_files += f
-            total_dirs += d
+        # macOS User Caches (targeted safe directories)
+        mac_cache_dirs = [
+            os.path.expanduser("~/Library/Caches/pip"),
+            os.path.expanduser("~/Library/Caches/com.apple.coresymbolicationd"),
+            os.path.expanduser("~/Library/Caches/Quick Look"),
+        ]
+        for cdir in mac_cache_dirs:
+            if os.path.exists(cdir):
+                log(f"Purging safe application cache: {cdir}...")
+                b, f, d = _safe_remove_dir_contents(cdir)
+                total_bytes += b
+                total_files += f
+                total_dirs += d
 
         # macOS User Trash
         mac_trash = os.path.expanduser("~/.Trash")
