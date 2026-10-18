@@ -40,9 +40,13 @@ jobs:
           python -m pytest tests/ -v
 
   build-standalone:
-    name: Build Standalone Windows Binary
+    name: Build Standalone Binary on ${{ matrix.os }}
     needs: test
-    runs-on: windows-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -61,7 +65,21 @@ jobs:
         run: |
           python build.py
 
-      - name: Validate Standalone Executable
+      - name: Validate Standalone Executable (Windows)
+        if: runner.os == 'Windows'
         run: |
           .\HardwareGauntlet.exe --version
           .\HardwareGauntlet.exe --health
+
+      - name: Validate Standalone Executable (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          chmod +x dist/*
+          dist/hwscan-* --version
+          dist/hwscan-* --health
+
+      - name: Upload Binary Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: standalone-binary-${{ matrix.os }}
+          path: dist/
