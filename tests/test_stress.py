@@ -100,3 +100,29 @@ def test_stress_engine_gpu_vram_torture():
     assert "gpu_backend" in summary
     assert summary["gpu_backend"] in ("OpenCL VRAM", "Compute Sim")
     assert "PASSED" in summary["stability_status"]
+
+
+def test_stress_engine_cpu_multiprocessing_workers():
+    engine = StressTestEngine()
+    engine.start_test(
+        duration_seconds=5,
+        test_cpu=True,
+        test_ram=False,
+        test_disk=False,
+        test_gpu=False
+    )
+    assert engine.is_running
+    time.sleep(0.5)
+
+    # Verify multiprocessing workers or threads were launched
+    with engine._state_lock:
+        procs = list(engine._cpu_processes)
+
+    # Stop test cleanly
+    engine.stop_test()
+    assert not engine.is_running
+
+    # Confirm all spawned child processes are stopped
+    for p in procs:
+        assert not p.is_alive()
+

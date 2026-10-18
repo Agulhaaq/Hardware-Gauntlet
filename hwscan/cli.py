@@ -12,6 +12,9 @@ from hwscan.reporters.csv_reporter import CSVReporter
 
 
 def main():
+    import multiprocessing
+    multiprocessing.freeze_support()
+
     parser = argparse.ArgumentParser(
         prog="hwscan",
         description=f"{__app_name__} v{__version__} - Universal Cross-Platform Hardware Scanner & Diagnostic Suite"

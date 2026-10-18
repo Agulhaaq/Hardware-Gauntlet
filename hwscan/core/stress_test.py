@@ -15,8 +15,21 @@ import subprocess
 import ctypes
 import json
 import re
-from typing import Dict, Any, Callable, Optional
+import multiprocessing as mp
+from typing import Dict, Any, Callable, Optional, List
 import psutil
+
+
+def _cpu_worker_process(stop_event: Any) -> None:
+    """Worker process for maxing out a CPU core with mathematical load, bypassing CPython GIL."""
+    while not stop_event.is_set():
+        # Mix floating-point, trigonometry and hashing in tight chunks
+        val = 0.0
+        for i in range(20000):
+            val += math.sqrt(i + 1.0) * math.sin(i)
+        # Short hash computation
+        hashlib.sha256(str(val).encode("utf-8")).digest()
+        time.sleep(0.001)
 
 
 class StressTestEngine:
@@ -26,6 +39,8 @@ class StressTestEngine:
         self._is_running = False
         self._state_lock = threading.Lock()
         self._stop_event = threading.Event()
+        self._cpu_processes: List[Any] = []
+        self._mp_stop_event: Optional[Any] = None
         self._telemetry_callback: Optional[Callable[[Dict[str, Any]], None]] = None
         self._completion_callback: Optional[Callable[[Dict[str, Any]], None]] = None
         self._ram_errors = 0
@@ -186,18 +201,24 @@ class StressTestEngine:
         """Signal all stress workers to stop immediately."""
         with self._state_lock:
             self._stop_event.set()
+            if self._mp_stop_event is not None:
+                try:
+                    self._mp_stop_event.set()
+                except Exception:
+                    pass
+            for p in self._cpu_processes:
+                try:
+                    if p.is_alive():
+                        p.terminate()
+                        p.join(timeout=0.2)
+                except Exception:
+                    pass
+            self._cpu_processes.clear()
             self._is_running = False
 
     def _cpu_worker(self) -> None:
-        """Worker thread for maxing out a CPU core with mathematical load."""
-        while not self._stop_event.is_set():
-            # Mix floating-point, trigonometry and hashing in tight chunks
-            val = 0.0
-            for i in range(20000):
-                val += math.sqrt(i + 1.0) * math.sin(i)
-            # Short hash computation
-            hashlib.sha256(str(val).encode("utf-8")).digest()
-            time.sleep(0.001)
+        """Worker thread fallback for maxing out a CPU core with mathematical load."""
+        _cpu_worker_process(self._stop_event)
 
     def _ram_worker(self, target_mb: int) -> None:
         """Allocates memory, writes alternating bit patterns, and verifies checksum integrity."""
@@ -403,14 +424,27 @@ class StressTestEngine:
     def _run_master(self, duration: int, test_cpu: bool, test_ram: bool, test_disk: bool, test_gpu: bool, ram_mb: int, gpu_vram_mb: int) -> None:
         """Coordinates active workers and streams telemetry."""
         threads = []
+        cpu_processes = []
+        mp_stop = None
 
-        # 1. Launch CPU workers (all logical cores)
+        # 1. Launch CPU workers (all logical cores) bypassing GIL via multiprocessing
         if test_cpu:
             cpu_count = os.cpu_count() or 4
-            for _ in range(cpu_count):
-                t = threading.Thread(target=self._cpu_worker, daemon=True)
-                t.start()
-                threads.append(t)
+            try:
+                mp_stop = mp.Event()
+                for _ in range(cpu_count):
+                    p = mp.Process(target=_cpu_worker_process, args=(mp_stop,), daemon=True)
+                    p.start()
+                    cpu_processes.append(p)
+                with self._state_lock:
+                    self._cpu_processes = list(cpu_processes)
+                    self._mp_stop_event = mp_stop
+            except Exception:
+                # Threading fallback for environments where process spawning is restricted
+                for _ in range(cpu_count):
+                    t = threading.Thread(target=self._cpu_worker, daemon=True)
+                    t.start()
+                    threads.append(t)
 
         # 2. Launch RAM worker
         if test_ram:
@@ -489,7 +523,21 @@ class StressTestEngine:
 
         # Signal completion
         self._stop_event.set()
-        self._is_running = False
+        if mp_stop is not None:
+            try:
+                mp_stop.set()
+            except Exception:
+                pass
+        for p in cpu_processes:
+            try:
+                if p.is_alive():
+                    p.terminate()
+                    p.join(timeout=0.2)
+            except Exception:
+                pass
+        with self._state_lock:
+            self._cpu_processes.clear()
+            self._is_running = False
 
         total_elapsed = round(time.time() - start_time, 1)
         stability_passed = (self._ram_errors == 0 and self._gpu_errors == 0 and not self._emergency_thermal_aborted)
