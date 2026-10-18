@@ -14,7 +14,8 @@ from hwscan.gui import (
     BubbleCapsuleStrip,
     HardwareGauntletGUI,
     POWERSHELL_CLEANUP_COMMANDS,
-    execute_powershell_cleanup
+    execute_powershell_cleanup,
+    enable_high_dpi_awareness
 )
 
 
@@ -185,4 +186,10 @@ def test_execute_powershell_cleanup():
     code, out, err = execute_powershell_cleanup("Write-Output 'cleanup-test-ok'")
     assert code == 0
     assert "cleanup-test-ok" in out
+
+
+def test_enable_high_dpi_awareness():
+    # Calling enable_high_dpi_awareness should not raise exceptions across platforms
+    enable_high_dpi_awareness()
+
 

@@ -887,7 +887,7 @@ class BubbleCapsuleStrip(tk.Canvas):
 
 
 def enable_high_dpi_awareness() -> None:
-    """Enable Per-Monitor v2 DPI awareness on Windows systems for razor-sharp rendering."""
+    """Enable Per-Monitor v2 or System DPI awareness on Windows systems for razor-sharp rendering."""
     if sys.platform == "win32":
         try:
             import ctypes
@@ -895,14 +895,18 @@ def enable_high_dpi_awareness() -> None:
             ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
         except Exception:
             try:
-                # Windows 8.1 / 10
+                # Per-Monitor V1 (Windows 8.1 / 10)
                 ctypes.windll.shcore.SetProcessDpiAwareness(2)
             except Exception:
                 try:
-                    # Windows Vista / 7
-                    ctypes.windll.user32.SetProcessDPIAware()
+                    # System DPI Aware (Windows 8.1)
+                    ctypes.windll.shcore.SetProcessDpiAwareness(1)
                 except Exception:
-                    pass
+                    try:
+                        # Windows Vista / 7
+                        ctypes.windll.user32.SetProcessDPIAware()
+                    except Exception:
+                        pass
 
 
 class HardwareGauntletGUI:
@@ -2710,6 +2714,7 @@ class HardwareGauntletGUI:
 
 def launch_gui(prefer_engine: str = "auto") -> None:
     """Convenience launcher for HardwareGauntletGUI."""
+    enable_high_dpi_awareness()
     gui = HardwareGauntletGUI()
     gui.run(prefer_engine=prefer_engine)
 
