@@ -6,10 +6,13 @@ import secrets
 import html as html_lib
 import re
 import threading
+import logging
 from collections import defaultdict
 from typing import Optional, Dict, List
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
+
+logger = logging.getLogger(__name__)
 
 from hwscan.core.system_info import HardwareScannerEngine
 from hwscan.reporters.html_reporter import HTMLReporter
@@ -417,6 +420,8 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Content-Security-Policy", "default-src 'self' 'unsafe-inline'; img-src 'self' data:;")
         self.send_header("Referrer-Policy", "no-referrer")
+        if getattr(self, "_used_query_token", False):
+            self.send_header("Warning", '299 - "Query token authentication is deprecated; use Authorization: Bearer <token>"')
         
         # Safe CORS: only allow matching loopback origins
         origin = self.headers.get("Origin", "")
@@ -441,6 +446,11 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
         query = parse_qs(parsed_url.query)
         q_token = query.get("token", [""])[0]
         if q_token and secrets.compare_digest(q_token, self.auth_token):
+            self._used_query_token = True
+            logger.warning(
+                "Authentication via ?token= query parameter is deprecated and risks credential leakage in logs; "
+                "use Authorization: Bearer <token> instead."
+            )
             return True
         return False
 

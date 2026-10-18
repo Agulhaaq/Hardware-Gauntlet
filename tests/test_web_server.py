@@ -68,16 +68,21 @@ def test_web_server_api_authorized_bearer(running_server):
     req.add_header("Authorization", f"Bearer {TEST_TOKEN}")
     with urllib.request.urlopen(req) as resp:
         assert resp.status == 200
+        headers = dict(resp.headers)
+        assert "Warning" not in headers
         data = json.loads(resp.read().decode("utf-8"))
         assert "system" in data
         assert "cpu" in data
 
 
 def test_web_server_api_authorized_query_param(running_server):
-    # With query parameter ?token=... -> 200 OK
+    # With query parameter ?token=... -> 200 OK with deprecation warning header
     req = urllib.request.Request(f"{running_server}/api/scan?token={TEST_TOKEN}")
     with urllib.request.urlopen(req) as resp:
         assert resp.status == 200
+        headers = dict(resp.headers)
+        assert "Warning" in headers
+        assert "Query token authentication is deprecated" in headers["Warning"]
         data = json.loads(resp.read().decode("utf-8"))
         assert "health_score" in data
 
