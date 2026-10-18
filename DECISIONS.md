@@ -35,3 +35,20 @@ This log records autonomous decisions made during the execution of the upgrade a
 ## ADR-008: Deferring Monolithic `gui.py` Refactor (Item #12)
 * **Decision:** Defer splitting `gui.py` (2,719 lines) into multiple sub-modules to a future dedicated phase.
 * **Reasoning:** The Tkinter GUI relies heavily on custom canvas bindings, geometry calculations, and supersampling math. While splitting it into 8 smaller modules is architecturally desirable, performing it autonomously without visual human-in-the-loop review risks subtle UI layout regressions.
+
+## ADR-009: Web Portal Token Deprecation Warning (Item #8)
+* **Decision:** In `hwscan/web/server.py`, accept `?token=` with an explicit deprecation `Warning` header (RFC 7234 code 299) and log a warning recommending `Authorization: Bearer <token>`.
+* **Reasoning:** Eliminates security risks associated with URL token transmission in server logs and browser history, while retaining backward compatibility with existing automated query-based integrations.
+
+## ADR-010: Standalone Matrix CI Expansion (Item #9)
+* **Decision:** Expand the `build-standalone` job in `.github/workflows/ci.yml` across `windows-latest`, `ubuntu-latest`, and `macos-latest`.
+* **Reasoning:** `build.py` already supports cross-platform builds. Validating binaries across all three major platforms in CI ensures zero distribution surprises for cross-platform releases.
+
+## ADR-011: Packaging Modernization (Item #10)
+* **Decision:** Simplify `setup.py` to a thin stub delegating to `pyproject.toml` (PEP 517/621) with modern SPDX license declaration `license = "MIT"`.
+* **Reasoning:** Prevents configuration drift and metadata divergence across packaging files while eliminating setuptools deprecation warnings.
+
+## ADR-012: Explicit Windows High-DPI Scaling Initialization (Item #11)
+* **Decision:** Ensure `enable_high_dpi_awareness()` is invoked early at `launch_gui` with cascaded fallbacks (Per-Monitor V2, Per-Monitor V1, System DPI, SetProcessDPIAware).
+* **Reasoning:** Prevents blurry font rendering and UI scaling distortions on high-resolution displays (4K/150%+ display scaling).
+
