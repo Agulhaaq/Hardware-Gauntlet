@@ -1,6 +1,7 @@
 """Hardware Gauntlet core scanner orchestrator and health evaluation engine."""
 
 import time
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import List, Tuple, Optional
 
@@ -24,6 +25,7 @@ class HardwareScannerEngine:
         self.cache_ttl = cache_ttl
         self._cached_report: Optional[HardwareReport] = None
         self._last_scan_time: float = 0.0
+        self._cache_lock = threading.Lock()
 
         self.system_scanner = SystemScanner()
         self.cpu_scanner = CPUScanner()
@@ -41,11 +43,13 @@ class HardwareScannerEngine:
         
         If force is False and a cached report was generated within cache_ttl (or ttl_seconds),
         returns the cached report to prevent redundant hardware and shell queries.
+        Thread-safe across concurrent web server requests and GUI threads.
         """
         now = time.time()
         effective_ttl = ttl_seconds if ttl_seconds is not None else self.cache_ttl
-        if not force and self._cached_report is not None and (now - self._last_scan_time) < effective_ttl:
-            return self._cached_report
+        with self._cache_lock:
+            if not force and self._cached_report is not None and (now - self._last_scan_time) < effective_ttl:
+                return self._cached_report
 
         t0 = time.time()
 
@@ -95,8 +99,9 @@ class HardwareScannerEngine:
             scan_duration_seconds=duration
         )
 
-        self._cached_report = report
-        self._last_scan_time = time.time()
+        with self._cache_lock:
+            self._cached_report = report
+            self._last_scan_time = time.time()
         return report
 
     def _evaluate_health(

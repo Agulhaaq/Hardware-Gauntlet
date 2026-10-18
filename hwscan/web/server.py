@@ -354,7 +354,9 @@ PORTAL_HTML = """<!DOCTYPE html>
         }
 
         function refreshScan() {
-            location.reload();
+            const url = new URL(window.location.href);
+            url.searchParams.set("refresh", "1");
+            window.location.href = url.toString();
         }
     </script>
 </body>
@@ -504,7 +506,9 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
         self._write_body(b'{"error": "Method Not Allowed. Only GET and HEAD requests are supported."}')
 
     def _handle_home(self, parsed_url):
-        report = self.engine.run_full_scan()
+        query = parse_qs(parsed_url.query)
+        force_refresh = query.get("refresh", [""])[0] in ("1", "true")
+        report = self.engine.run_full_scan(force=force_refresh, ttl_seconds=5.0)
         html = PORTAL_HTML
 
         # Resolve server base URL dynamically for multi-host and custom-port deployments
@@ -537,7 +541,7 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
         self._write_body(html.encode("utf-8"))
 
     def _handle_api_scan(self):
-        report = self.engine.run_full_scan()
+        report = self.engine.run_full_scan(ttl_seconds=5.0)
         data = self.json_reporter.to_json(report)
         self.send_response(200)
         self._send_security_headers("application/json; charset=utf-8")
@@ -545,7 +549,7 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
         self._write_body(data.encode("utf-8"))
 
     def _handle_export_html(self):
-        report = self.engine.run_full_scan()
+        report = self.engine.run_full_scan(ttl_seconds=5.0)
         html = self.html_reporter.to_html(report)
         clean_host = re.sub(r'[^a-zA-Z0-9_\-\.]', '_', report.system.hostname)
         self.send_response(200)
@@ -555,7 +559,7 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
         self._write_body(html.encode("utf-8"))
 
     def _handle_export_json(self):
-        report = self.engine.run_full_scan()
+        report = self.engine.run_full_scan(ttl_seconds=5.0)
         data = self.json_reporter.to_json(report)
         clean_host = re.sub(r'[^a-zA-Z0-9_\-\.]', '_', report.system.hostname)
         self.send_response(200)
