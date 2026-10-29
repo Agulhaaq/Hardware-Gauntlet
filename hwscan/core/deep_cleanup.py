@@ -233,27 +233,38 @@ def optimize_system_storage_overhead(log_fn: Optional[Callable[[str], None]] = N
     }
 
 
-def clean_developer_caches(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
+def clean_developer_caches(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optional[bool] = None) -> Dict[str, Any]:
     """Purge toolchain and developer caches (Docker, Pip, NPM, Cargo, Go, Gradle, Xcode)."""
     def log(msg: str):
         if log_fn:
             log_fn(msg)
 
+    if dry_run is None:
+        try:
+            from hwscan.core.governance import is_feature_allowed
+            dry_run = is_feature_allowed("require_cleanup_dry_run")
+        except Exception:
+            dry_run = True
+
     os_type = get_current_os()
-    log(f"Starting Developer Toolchain Cache Purge [{os_type.upper()}]...")
+    mode_tag = "[DRY-RUN PREVIEW]" if dry_run else "[ACTIVE PURGE]"
+    log(f"Starting Developer Toolchain Cache Purge {mode_tag} [{os_type.upper()}]...")
 
     total_bytes = 0
     tools_cleaned = []
 
     # 1. Pip Cache
     log("Checking Python Pip package cache...")
-    try:
-        res = subprocess.run([sys.executable, "-m", "pip", "cache", "purge"], capture_output=True, text=True, timeout=15)
-        if "Files removed:" in res.stdout:
-            tools_cleaned.append("pip")
-            log("✓ Pip package wheel cache purged.")
-    except Exception:
-        pass
+    if not dry_run:
+        try:
+            res = subprocess.run([sys.executable, "-m", "pip", "cache", "purge"], capture_output=True, text=True, timeout=15)
+            if "Files removed:" in res.stdout:
+                tools_cleaned.append("pip")
+                log("✓ Pip package wheel cache purged.")
+        except Exception:
+            pass
+    else:
+        log("[DRY-RUN] Direct pip cache purge command skipped in preview mode.")
 
     # Direct Pip directory fallback
     pip_cache_dirs = [
@@ -262,19 +273,22 @@ def clean_developer_caches(log_fn: Optional[Callable[[str], None]] = None) -> Di
     ]
     for p in pip_cache_dirs:
         if os.path.exists(p):
-            bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(p)
+            bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(p, dry_run=dry_run)
             total_bytes += bytes_freed
 
     # 2. NPM Cache
     if shutil.which("npm"):
-        log("Executing NPM cache verification & purge...")
-        try:
-            res = subprocess.run(["npm", "cache", "clean", "--force"], capture_output=True, text=True, timeout=20)
-            if res.returncode == 0:
-                tools_cleaned.append("npm")
-                log("✓ NPM global cache purged.")
-        except Exception:
-            pass
+        if not dry_run:
+            log("Executing NPM cache verification & purge...")
+            try:
+                res = subprocess.run(["npm", "cache", "clean", "--force"], capture_output=True, text=True, timeout=20)
+                if res.returncode == 0:
+                    tools_cleaned.append("npm")
+                    log("✓ NPM global cache purged.")
+            except Exception:
+                pass
+        else:
+            log("[DRY-RUN] NPM cache clean command skipped in preview mode.")
 
     npm_dirs = [
         os.path.expanduser("~/.npm/_cacache"),
@@ -282,41 +296,47 @@ def clean_developer_caches(log_fn: Optional[Callable[[str], None]] = None) -> Di
     ]
     for p in npm_dirs:
         if os.path.exists(p):
-            bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(p)
+            bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(p, dry_run=dry_run)
             total_bytes += bytes_freed
 
     # 3. Docker (if installed and daemon is responsive)
     if shutil.which("docker"):
-        log("Checking Docker daemon for dangling images and build cache...")
-        try:
-            res = subprocess.run(["docker", "system", "prune", "-f"], capture_output=True, text=True, timeout=25)
-            if res.returncode == 0:
-                tools_cleaned.append("docker")
-                log("✓ Docker dangling images and build cache pruned.")
-        except Exception:
-            pass
+        if not dry_run:
+            log("Checking Docker daemon for dangling images and build cache...")
+            try:
+                res = subprocess.run(["docker", "system", "prune", "-f"], capture_output=True, text=True, timeout=25)
+                if res.returncode == 0:
+                    tools_cleaned.append("docker")
+                    log("✓ Docker dangling images and build cache pruned.")
+            except Exception:
+                pass
+        else:
+            log("[DRY-RUN] Docker system prune skipped in preview mode.")
 
     # 4. Cargo / Rust
     cargo_cache = os.path.expanduser("~/.cargo/registry/cache")
     if os.path.exists(cargo_cache):
-        log("Purging Rust Cargo crate archive cache...")
-        bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(cargo_cache)
+        log("Inspecting Rust Cargo crate archive cache...")
+        bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(cargo_cache, dry_run=dry_run)
         total_bytes += bytes_freed
         tools_cleaned.append("cargo")
 
     # 5. Go build cache
     if shutil.which("go"):
-        log("Purging Go module build cache...")
-        try:
-            subprocess.run(["go", "clean", "-cache"], capture_output=True, timeout=15)
-            tools_cleaned.append("go")
-        except Exception:
-            pass
+        if not dry_run:
+            log("Purging Go module build cache...")
+            try:
+                subprocess.run(["go", "clean", "-cache"], capture_output=True, timeout=15)
+                tools_cleaned.append("go")
+            except Exception:
+                pass
+        else:
+            log("[DRY-RUN] Go clean cache skipped in preview mode.")
 
     # 6. Gradle build cache
     gradle_cache = os.path.expanduser("~/.gradle/caches/build-cache-1")
     if os.path.exists(gradle_cache):
-        bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(gradle_cache)
+        bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(gradle_cache, dry_run=dry_run)
         total_bytes += bytes_freed
         tools_cleaned.append("gradle")
 

@@ -38,3 +38,7 @@ hwscan = "hwscan.cli:main"
 [project.urls]
 "Homepage" = "https://github.com/Agulhaaq/Hardware-Gauntlet"
 "Bug Tracker" = "https://github.com/Agulhaaq/Hardware-Gauntlet/issues"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["hwscan*"]

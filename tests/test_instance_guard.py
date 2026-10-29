@@ -20,6 +20,14 @@ def test_acquire_and_release_single_instance_lock():
     release_single_instance_lock()
 
 
+def test_repeated_acquire_releases_prior_handle():
+    res1 = acquire_single_instance_lock("Test_Repeated_Window_1")
+    assert isinstance(res1, bool)
+    res2 = acquire_single_instance_lock("Test_Repeated_Window_2")
+    assert isinstance(res2, bool)
+    release_single_instance_lock()
+
+
 def test_find_and_focus_window():
     # Searching for nonexistent window should return None safely
     hwnd = find_existing_window("Nonexistent_Window_Title_XYZ_99999")

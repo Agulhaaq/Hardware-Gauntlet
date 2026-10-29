@@ -73,12 +73,24 @@ def build():
 
     if current_os == "windows":
         root_exe = os.path.join(os.getcwd(), "HardwareGauntlet.exe")
-        try:
-            shutil.copy2(target_file, root_exe)
-        except PermissionError:
-            import time
-            time.sleep(1.5)
-            shutil.copy2(target_file, root_exe)
+        alias_exe = os.path.join(dist_dir, "hwscan-windows-x64.exe")
+        for dest in (root_exe, alias_exe):
+            try:
+                shutil.copy2(target_file, dest)
+            except PermissionError:
+                import time
+                time.sleep(1.5)
+                try:
+                    shutil.copy2(target_file, dest)
+                except Exception:
+                    pass
+    elif current_os.startswith("linux"):
+        alias_linux = os.path.join(dist_dir, "hwscan-linux-x64")
+        if target_file != alias_linux:
+            try:
+                shutil.copy2(target_file, alias_linux)
+            except Exception:
+                pass
 
     print("=" * 60)
     print(f"[✓] BUILD SUCCESSFUL! Compiled binary saved at:")

@@ -185,8 +185,16 @@ def optimize_ssd_trim(log_fn: Optional[Callable[[str], None]] = None) -> Dict[st
         except Exception:
             pass
 
-        # Trigger hardware ReTRIM if admin
-        if is_admin():
+        # Trigger hardware ReTRIM if admin and permitted by manual governance
+        try:
+            from hwscan.core.governance import is_feature_allowed
+            allow_trim_dispatch = is_feature_allowed("allow_ssd_retrim_dispatch")
+        except Exception:
+            allow_trim_dispatch = False
+
+        if not allow_trim_dispatch:
+            log("[GOVERNANCE] Physical SSD ReTRIM dispatch skipped (allow_ssd_retrim_dispatch=False in controls.json). Storage free space and TRIM support audited safely.")
+        elif is_admin():
             log("Executing hardware ReTRIM across volume C: (Optimize-Volume)...")
             try:
                 cmd = ["powershell.exe", "-NoProfile", "-Command", "Optimize-Volume -DriveLetter C -ReTrim -Verbose"]
@@ -207,7 +215,15 @@ def optimize_ssd_trim(log_fn: Optional[Callable[[str], None]] = None) -> Dict[st
             log("Notice: Elevation required to dispatch direct volume ReTRIM command.")
 
     elif os_type == "linux":
-        if is_admin() and shutil.which("fstrim"):
+        try:
+            from hwscan.core.governance import is_feature_allowed
+            allow_trim_dispatch = is_feature_allowed("allow_ssd_retrim_dispatch")
+        except Exception:
+            allow_trim_dispatch = False
+
+        if not allow_trim_dispatch:
+            log("[GOVERNANCE] Physical SSD ReTRIM dispatch skipped (allow_ssd_retrim_dispatch=False in controls.json). Storage free space and TRIM support audited safely.")
+        elif is_admin() and shutil.which("fstrim"):
             log("Executing fstrim across mounted root filesystem...")
             try:
                 subprocess.run(["fstrim", "-v", "/"], capture_output=True, timeout=30)

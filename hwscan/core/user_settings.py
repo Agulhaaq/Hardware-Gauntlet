@@ -85,7 +85,13 @@ def _atomic_write_json(filepath: str, data: Dict[str, Any]) -> bool:
 
 def set_setting(key: str, value: Any, config_path: Optional[str] = None) -> bool:
     """Persist a preference key-value pair to channel_config.json or memory if ephemeral."""
-    if _EPHEMERAL_MODE:
+    try:
+        from hwscan.core.governance import is_feature_allowed
+        allow_save = is_feature_allowed("allow_settings_disk_save")
+    except Exception:
+        allow_save = True
+
+    if _EPHEMERAL_MODE or not allow_save:
         _EPHEMERAL_STORE[key] = value
         return True
 
@@ -97,7 +103,13 @@ def set_setting(key: str, value: Any, config_path: Optional[str] = None) -> bool
 
 def save_all_settings(settings: Dict[str, Any], config_path: Optional[str] = None) -> bool:
     """Persist multiple preference values in a single transaction."""
-    if _EPHEMERAL_MODE:
+    try:
+        from hwscan.core.governance import is_feature_allowed
+        allow_save = is_feature_allowed("allow_settings_disk_save")
+    except Exception:
+        allow_save = True
+
+    if _EPHEMERAL_MODE or not allow_save:
         _EPHEMERAL_STORE.update(settings)
         return True
 

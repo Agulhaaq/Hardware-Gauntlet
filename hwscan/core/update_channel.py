@@ -149,6 +149,14 @@ def init_patch_loader(override_dir: Optional[str] = None) -> bool:
     This ensures that patched modules are loaded in-place of frozen executable code
     without needing to replace the original binary.
     """
+    if override_dir is None:
+        try:
+            from hwscan.core.governance import is_feature_allowed
+            if not is_feature_allowed("allow_patch_auto_loader"):
+                return False
+        except Exception:
+            pass
+
     patch_dir = override_dir or get_patch_directory()
     if os.path.isdir(patch_dir):
         # Verify that the directory contains Python modules

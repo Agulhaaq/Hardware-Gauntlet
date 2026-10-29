@@ -48,6 +48,13 @@ class SensorFlightRecorder:
 
     def start(self, filepath: str, interval_seconds: float = 1.0) -> None:
         """Start background flight recording to specified CSV filepath."""
+        try:
+            from hwscan.core.governance import is_feature_allowed, register_killable_worker, is_kill_switch_active
+            if is_kill_switch_active() or not is_feature_allowed("allow_flight_recorder"):
+                return
+        except Exception:
+            pass
+
         with self._lock:
             if self._is_recording:
                 return
@@ -60,6 +67,11 @@ class SensorFlightRecorder:
             self._max_cpu = 0.0
             self._max_mem = 0.0
             self._is_recording = True
+
+            try:
+                register_killable_worker(self.stop)
+            except Exception:
+                pass
 
             # Write header
             with open(filepath, "w", newline="", encoding="utf-8") as f:
@@ -74,6 +86,10 @@ class SensorFlightRecorder:
             self._thread.start()
 
     def _record_loop(self, interval: float) -> None:
+        try:
+            from hwscan.core.governance import is_kill_switch_active
+        except Exception:
+            is_kill_switch_active = lambda: False
         prev_disk = psutil.disk_io_counters() if psutil else None
         prev_time = time.time()
 
@@ -89,6 +105,8 @@ class SensorFlightRecorder:
 
         try:
             while not self._stop_event.is_set():
+                if is_kill_switch_active():
+                    break
                 now = time.time()
                 elapsed = round(now - self._start_time, 2)
                 iso_time = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
@@ -172,6 +190,12 @@ class SensorFlightRecorder:
 
             duration = round(time.time() - self._start_time, 2)
             self._is_recording = False
+
+            try:
+                from hwscan.core.governance import unregister_killable_worker
+                unregister_killable_worker(self.stop)
+            except Exception:
+                pass
 
             return {
                 "filepath": self._filepath,

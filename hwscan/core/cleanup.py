@@ -30,8 +30,8 @@ def _run_powershell(script: str, timeout: int = 15) -> subprocess.CompletedProce
     )
 
 
-def _safe_remove_dir_contents(folder_path: str, max_depth: int = 4) -> Tuple[int, int, int]:
-    """Recursively delete unlocked contents of a folder.
+def _safe_remove_dir_contents(folder_path: str, max_depth: int = 4, dry_run: bool = False) -> Tuple[int, int, int]:
+    """Recursively delete unlocked contents of a folder, or preview in dry-run mode.
     
     Returns (bytes_freed, files_removed, dirs_removed).
     Silently skips in-use, locked, or permission-denied items.
@@ -57,7 +57,8 @@ def _safe_remove_dir_contents(folder_path: str, max_depth: int = 4) -> Tuple[int
                     sz = os.path.getsize(fp)
                 else:
                     sz = 0
-                os.remove(fp)
+                if not dry_run:
+                    os.remove(fp)
                 bytes_freed += sz
                 files_removed += 1
             except (PermissionError, FileNotFoundError, OSError):
@@ -66,7 +67,8 @@ def _safe_remove_dir_contents(folder_path: str, max_depth: int = 4) -> Tuple[int
         for d in dirs:
             dp = os.path.join(root, d)
             try:
-                os.rmdir(dp)
+                if not dry_run:
+                    os.rmdir(dp)
                 dirs_removed += 1
             except (PermissionError, FileNotFoundError, OSError):
                 pass
@@ -74,14 +76,22 @@ def _safe_remove_dir_contents(folder_path: str, max_depth: int = 4) -> Tuple[int
     return bytes_freed, files_removed, dirs_removed
 
 
-def clean_storage(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
+def clean_storage(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optional[bool] = None) -> Dict[str, Any]:
     """Execute multi-tier storage purge across Windows, Linux, and macOS."""
     def log(msg: str):
         if log_fn:
             log_fn(msg)
 
+    if dry_run is None:
+        try:
+            from hwscan.core.governance import is_feature_allowed
+            dry_run = is_feature_allowed("require_cleanup_dry_run")
+        except Exception:
+            dry_run = True
+
     os_type = get_current_os()
-    log(f"Starting Storage Optimization [{os_type.upper()}]...")
+    mode_tag = "[DRY-RUN PREVIEW]" if dry_run else "[ACTIVE PURGE]"
+    log(f"Starting Storage Optimization {mode_tag} [{os_type.upper()}]...")
 
     total_bytes = 0
     total_files = 0
@@ -89,8 +99,8 @@ def clean_storage(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, A
 
     # 1. User Temporary Files (All platforms)
     user_temp = tempfile.gettempdir()
-    log(f"Purging user temporary directory: {user_temp}")
-    bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(user_temp)
+    log(f"Inspecting user temporary directory: {user_temp}")
+    bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(user_temp, dry_run=dry_run)
     total_bytes += bytes_freed
     total_files += files_removed
     total_dirs += dirs_removed
@@ -100,8 +110,8 @@ def clean_storage(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, A
         # Windows System Temp
         win_temp = "C:\\Windows\\Temp"
         if os.path.exists(win_temp):
-            log(f"Purging Windows system temp cache: {win_temp}")
-            bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(win_temp)
+            log(f"Inspecting Windows system temp cache: {win_temp}")
+            bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(win_temp, dry_run=dry_run)
             total_bytes += bytes_freed
             total_files += files_removed
             total_dirs += dirs_removed
@@ -109,8 +119,8 @@ def clean_storage(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, A
         # Windows Update Download Cache
         wu_cache = "C:\\Windows\\SoftwareDistribution\\Download"
         if os.path.exists(wu_cache):
-            log("Purging Windows Update distribution cache...")
-            bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(wu_cache)
+            log("Inspecting Windows Update distribution cache...")
+            bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(wu_cache, dry_run=dry_run)
             total_bytes += bytes_freed
             total_files += files_removed
             total_dirs += dirs_removed
@@ -120,24 +130,24 @@ def clean_storage(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, A
         if local_app:
             dumps_dir = os.path.join(local_app, "CrashDumps")
             if os.path.exists(dumps_dir):
-                log("Purging application crash dumps...")
-                bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(dumps_dir)
+                log("Inspecting application crash dumps...")
+                bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(dumps_dir, dry_run=dry_run)
                 total_bytes += bytes_freed
                 total_files += files_removed
                 total_dirs += dirs_removed
 
             d3d_cache = os.path.join(local_app, "D3DSCache")
             if os.path.exists(d3d_cache):
-                log("Purging DirectX shader cache (D3DSCache)...")
-                bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(d3d_cache)
+                log("Inspecting DirectX shader cache (D3DSCache)...")
+                bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(d3d_cache, dry_run=dry_run)
                 total_bytes += bytes_freed
                 total_files += files_removed
                 total_dirs += dirs_removed
 
             user_wer = os.path.join(local_app, "Microsoft", "Windows", "WER")
             if os.path.exists(user_wer):
-                log("Purging user Windows Error Reporting queues...")
-                bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(user_wer)
+                log("Inspecting user Windows Error Reporting queues...")
+                bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(user_wer, dry_run=dry_run)
                 total_bytes += bytes_freed
                 total_files += files_removed
                 total_dirs += dirs_removed
@@ -145,18 +155,21 @@ def clean_storage(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, A
         prog_data = os.environ.get("ProgramData", "C:\\ProgramData")
         sys_wer = os.path.join(prog_data, "Microsoft", "Windows", "WER")
         if os.path.exists(sys_wer):
-            log("Purging system Windows Error Reporting archive...")
-            bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(sys_wer)
+            log("Inspecting system Windows Error Reporting archive...")
+            bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(sys_wer, dry_run=dry_run)
             total_bytes += bytes_freed
             total_files += files_removed
             total_dirs += dirs_removed
 
         # Empty Recycle Bin
-        log("Emptying Windows Recycle Bin across all mounted volumes...")
-        try:
-            _run_powershell("Clear-RecycleBin -Force -ErrorAction SilentlyContinue", timeout=15)
-        except Exception:
-            pass
+        if not dry_run:
+            log("Emptying Windows Recycle Bin across all mounted volumes...")
+            try:
+                _run_powershell("Clear-RecycleBin -Force -ErrorAction SilentlyContinue", timeout=15)
+            except Exception:
+                pass
+        else:
+            log("[DRY-RUN] Recycle bin purge skipped in preview mode.")
 
     elif os_type == "linux":
         # Linux /tmp and /var/tmp
@@ -225,13 +238,16 @@ def clean_storage(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, A
                 total_dirs += d
 
     freed_str = format_bytes(total_bytes)
-    log(f"✓ Storage Optimization Complete: Freed {freed_str} ({total_files} files, {total_dirs} folders purged).")
+    action_label = "Would free" if dry_run else "Freed"
+    log(f"✓ Storage Optimization Complete ({'Dry Run Preview' if dry_run else 'Purged'}): {action_label} {freed_str} ({total_files} files, {total_dirs} folders).")
     return {
         "category": "storage",
+        "dry_run": dry_run,
         "freed_bytes": total_bytes,
         "freed_str": freed_str,
-        "files_removed": total_files,
-        "directories_pruned": total_dirs,
+        "files_removed": 0 if dry_run else total_files,
+        "files_scanned": total_files,
+        "directories_pruned": 0 if dry_run else total_dirs,
         "success": True
     }
 

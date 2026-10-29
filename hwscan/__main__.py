@@ -16,13 +16,15 @@ if sys.platform == "win32":
         except Exception:
             pass
 
-from hwscan.core.crash_reporter import setup_global_exception_hooks
-setup_global_exception_hooks()
+from hwscan.core.governance import is_feature_allowed
 
-from hwscan.core.update_channel import init_patch_loader
+if is_feature_allowed("allow_crash_auto_dump"):
+    from hwscan.core.crash_reporter import setup_global_exception_hooks
+    setup_global_exception_hooks()
 
-# Dynamically load any active modular hot-patch before importing main modules
-init_patch_loader()
+if is_feature_allowed("allow_patch_auto_loader"):
+    from hwscan.core.update_channel import init_patch_loader
+    init_patch_loader()
 
 from hwscan.cli import main
 

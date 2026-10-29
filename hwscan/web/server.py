@@ -455,6 +455,17 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
         return False
 
     def do_GET(self):
+        try:
+            from hwscan.core.governance import is_kill_switch_active
+            if is_kill_switch_active():
+                self.send_response(503)
+                self._send_security_headers("application/json; charset=utf-8")
+                self.end_headers()
+                self._write_body(b'{"error": "Service Unavailable - Master Kill Switch Active"}')
+                return
+        except Exception:
+            pass
+
         if not self._check_rate_limit():
             self.send_response(429)
             self._send_security_headers("application/json; charset=utf-8")
@@ -622,12 +633,25 @@ def start_server(
     require_auth: bool = False
 ) -> None:
     """Start the Hardware Gauntlet web portal and API server."""
+    try:
+        from hwscan.core.governance import is_feature_allowed, is_kill_switch_active, register_killable_worker, unregister_killable_worker
+        if is_kill_switch_active() or not is_feature_allowed("allow_embedded_web_server"):
+            print("[!] GOVERNANCE: Embedded web server is disabled by manual governance policy (allow_embedded_web_server=False or kill switch active).")
+            print("[!] To enable, edit controls.json or run: python scripts/manual_control.py set allow_embedded_web_server on")
+            return
+    except Exception:
+        pass
+
     if require_auth and not auth_token:
         auth_token = secrets.token_hex(16)
 
     HardwareServerHandler.auth_token = auth_token
 
     server = ThreadedHTTPServer((host, port), HardwareServerHandler)
+    try:
+        register_killable_worker(server.shutdown)
+    except Exception:
+        pass
     token_url_suffix = f"?token={auth_token}" if auth_token else ""
     print(f"[*] Hardware Gauntlet Web Portal running at http://{host}:{port}/{token_url_suffix}")
     if auth_token:

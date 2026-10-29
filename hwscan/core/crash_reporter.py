@@ -68,18 +68,28 @@ def write_crash_dump(exc_type, exc_value, exc_tb, thread_name: Optional[str] = N
 
 def setup_global_exception_hooks() -> None:
     """Install sys.excepthook and threading.excepthook to safely capture all unhandled errors."""
+    from hwscan.core.governance import is_feature_allowed
+
     def handle_sys_exception(exc_type, exc_value, exc_tb):
         if issubclass(exc_type, KeyboardInterrupt):
             sys.__excepthook__(exc_type, exc_value, exc_tb)
             return
-        log_file = write_crash_dump(exc_type, exc_value, exc_tb, "MainThread")
-        sys.stderr.write(f"\n[Hardware Gauntlet Error] An unhandled exception occurred.\nCrash log written to: {log_file}\n")
+        if is_feature_allowed("allow_crash_auto_dump"):
+            log_file = write_crash_dump(exc_type, exc_value, exc_tb, "MainThread")
+            sys.stderr.write(f"\n[Hardware Gauntlet Error] An unhandled exception occurred.\nCrash log written to: {log_file}\n")
+        else:
+            sys.stderr.write("\n[Hardware Gauntlet Error] An unhandled exception occurred (crash dump file generation disabled by governance policy):\n")
+            traceback.print_exception(exc_type, exc_value, exc_tb, file=sys.stderr)
 
     def handle_thread_exception(args):
         if issubclass(args.exc_type, KeyboardInterrupt):
             return
-        log_file = write_crash_dump(args.exc_type, args.exc_value, args.exc_traceback, getattr(args.thread, "name", "WorkerThread"))
-        sys.stderr.write(f"\n[Hardware Gauntlet Thread Error] Exception in background worker.\nCrash log written to: {log_file}\n")
+        if is_feature_allowed("allow_crash_auto_dump"):
+            log_file = write_crash_dump(args.exc_type, args.exc_value, args.exc_traceback, getattr(args.thread, "name", "WorkerThread"))
+            sys.stderr.write(f"\n[Hardware Gauntlet Thread Error] Exception in background worker.\nCrash log written to: {log_file}\n")
+        else:
+            sys.stderr.write(f"\n[Hardware Gauntlet Thread Error] Exception in background worker {getattr(args.thread, 'name', 'WorkerThread')}:\n")
+            traceback.print_exception(args.exc_type, args.exc_value, args.exc_traceback, file=sys.stderr)
 
     sys.excepthook = handle_sys_exception
     if hasattr(threading, "excepthook"):

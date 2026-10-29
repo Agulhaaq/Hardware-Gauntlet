@@ -26,3 +26,15 @@ def tk_session_root():
         root.destroy()
     except Exception:
         pass
+
+
+@pytest.fixture(autouse=True)
+def enable_governance_for_legacy_tests(request):
+    """Enable permissions for legacy unit tests while preserving strict defaults in agent_generated tests."""
+    from hwscan.core.governance import set_runtime_override, clear_runtime_overrides
+    if "agent_generated" not in str(request.node.fspath):
+        set_runtime_override("allow_stress_engine", True)
+        set_runtime_override("allow_flight_recorder", True)
+        set_runtime_override("allow_embedded_web_server", True)
+    yield
+    clear_runtime_overrides()

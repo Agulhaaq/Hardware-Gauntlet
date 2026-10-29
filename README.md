@@ -214,9 +214,11 @@ Hardware-Gauntlet/
 │   ├── verify_ui_stability.py        # 3-cycle automated live UI stability verification
 │   ├── verify_single_instance_3x.py  # 3-cycle single-instance mutex verification harness
 │   └── run_full_system_verification_3x.py # 3-cycle full-spectrum system verification runner
-├── tests/                            # 156 comprehensive automated pytest tests
-├── distribution/workflows/
+├── tests/                            # 194 comprehensive automated pytest tests
+├── .github/workflows/
+│   ├── ci.yml                        # Multi-OS test & build verification
 │   └── build-and-release.yml         # Multi-OS CI/CD build matrix and GitHub Releases template
+├── controls.json              # Plain-text governance configuration & kill switch
 ├── HardwareGauntlet.spec     # Windows PyInstaller UPX spec
 ├── build.py                  # Standalone PyInstaller compiler script
 ├── pyproject.toml            # PEP 518/621 build configuration
@@ -303,7 +305,7 @@ python -m hwscan --web --port 8080
 ```
 
 ### 4. Running the Automated Test Suite
-The project includes a 156-test regression and health verification suite:
+The project includes a 194-test regression and health verification suite:
 
 ```bash
 # Run the complete test suite:
@@ -337,6 +339,77 @@ Hardware Gauntlet is engineered strictly for **privacy and zero data footprint**
 - **Right to Erasure**: Run `hwscan --purge-data` to instantly purge all stored preferences, crash logs, and patch manifests.
 - **Ephemeral Mode**: Run `hwscan --ephemeral` for 100% in-memory execution with zero disk writes.
 - **Loopback Web Security**: Embedded portal binds strictly to `127.0.0.1` with rate limiting, CSP, frame denial, and optional `--token` bearer auth.
+
+---
+
+## 🎛️ Manual Controls & Emergency Kill Switch
+
+Hardware Gauntlet provides strict, deterministic **manual governance** over all automated, background, network-exposed, and data-modifying behaviors. Nothing runs autonomously without an explicit manual override or opt-in.
+
+### 🛑 Emergency Master Kill Switch
+
+If any automated behavior, stress worker, background telemetry thread, or network server misbehaves, you can halt everything immediately without restarting the application:
+
+```bash
+# Instant kill switch from any terminal:
+python -m hwscan --kill-switch
+
+# Or using the standalone script (zero dependencies, works if AI/GUI is stopped):
+python scripts/manual_control.py kill
+```
+
+**GUI Kill Switch**: Click the **`🛑 KILL SWITCH`** button in the top-right header or in **Tools > Card 07**.
+
+**What the Kill Switch Does**:
+1. Instantly halts all background telemetry recording threads.
+2. Immediately terminates all CPU/GPU multiprocessing stress workers.
+3. Shuts down the embedded HTTP server and responds `503 Service Unavailable` to incoming requests.
+4. Prevents all disk write operations (settings, crash dumps, ReTRIM).
+5. Retains in-memory diagnostic scan data so no work is lost.
+
+To restore normal operation after inspecting the system:
+```bash
+python -m hwscan --resume-controls
+# or:
+python scripts/manual_control.py resume
+```
+
+---
+
+### Manual Control Configuration (`controls.json`)
+
+All safety and automation toggles live in a single plain-text file in the application directory: **`controls.json`**. You can edit this file directly with any text editor (Notepad, VS Code, vim), or toggle settings via the CLI.
+
+#### Current Governance Table
+
+| Feature / Behavior | Toggle Key in `controls.json` | CLI Toggle Command | Default | Manual Override Method |
+| :--- | :--- | :--- | :---: | :--- |
+| **Master Kill Switch** | `master_kill_switch` | `hwscan --kill-switch` / `--resume-controls` | `false` | `python scripts/manual_control.py kill` |
+| **CPU/GPU Stress Engine** | `allow_stress_engine` | `hwscan --control allow_stress_engine=on` | `false` | Run single-core calculation or external tool |
+| **Sensor Flight Recorder** | `allow_flight_recorder` | `hwscan --control allow_flight_recorder=on` | `false` | On-demand manual diagnostic scans via CLI/GUI |
+| **Embedded Web Server** | `allow_embedded_web_server` | `hwscan --control allow_embedded_web_server=on` | `false` | Export static `--html` or `--json` report to disk |
+| **SSD ReTRIM Dispatch** | `allow_ssd_retrim_dispatch` | `hwscan --control allow_ssd_retrim_dispatch=on` | `false` | Run `Optimize-Volume -ReTrim` manually in terminal |
+| **Cleanup Dry-Run Preview**| `require_cleanup_dry_run` | `hwscan --control require_cleanup_dry_run=off` | `true` | Pass `--cleanup-confirm` to execute real deletion |
+| **Hot-Patch Auto-Loader** | `allow_patch_auto_loader` | `hwscan --control allow_patch_auto_loader=on` | `false` | Manually pass `--apply-patch <file> --patch-sha256 <hash>` |
+| **Crash Dump Auto-Writing**| `allow_crash_auto_dump` | `hwscan --control allow_crash_auto_dump=on` | `false` | Tracebacks print to `stderr`; pipe via `2> error.log` |
+| **Thermal Auto-Abort** | `allow_thermal_auto_abort` | `hwscan --control allow_thermal_auto_abort=off` | `true` | Monitor temps manually; stop via GUI / Esc key |
+| **Settings Disk Save** | `allow_settings_disk_save` | `hwscan --control allow_settings_disk_save=off` | `true` | Run `--ephemeral` for 100% in-memory preferences |
+| **Single-Instance Mutex** | `allow_single_instance_lock` | `hwscan --control allow_single_instance_lock=off` | `true` | Launch with `--multi-instance` to bypass lock |
+
+#### Inspecting Governance Status
+
+```bash
+# Check status via Hardware Gauntlet CLI:
+python -m hwscan --controls-status
+
+# Check status via standalone script:
+python scripts/manual_control.py status
+```
+
+#### Fail-Safe Guarantees
+- **Missing or Corrupt Config**: If `controls.json` is missing or invalid, all automated, background, and network features **default to OFF**, and an explicit warning is printed to `stderr`.
+- **Manual Settings Persist**: Automated routines can never flip a disabled setting back on.
+- **Audit Logging**: Every control modification is recorded with an ISO-8601 timestamp and source attribution in `governance_audit.log`.
 
 ---
 

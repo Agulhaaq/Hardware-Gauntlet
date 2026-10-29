@@ -23,12 +23,17 @@ venv/
 env/
 ENV/
 
-# Output reports
+# Output reports and runtime state
 *.html
 !distribution/download_page.html
 *.json
 !hwscan/data/*.json
+!hwscan/locales/*.json
 !channels/*.json
+!controls.json
+channel_config.json
+governance_audit.log
+*.log
 patches/
 *.md
 !README.md
@@ -36,6 +41,13 @@ patches/
 !AUDIT.md
 !DECISIONS.md
 !UPGRADE_REPORT.md
+!CLEANUP_DECISIONS.md
+
+# Environment and secrets
+.env
+.env.*
+.env.local
+!.env.example
 
 # IDEs
 .idea/

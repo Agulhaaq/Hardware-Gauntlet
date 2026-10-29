@@ -90,7 +90,17 @@ def acquire_single_instance_lock(window_title: str = WINDOW_TITLE) -> bool:
     - Brings it to the foreground
     - Returns False so the new process can terminate cleanly.
     """
+    try:
+        from hwscan.core.governance import is_feature_allowed
+        if not is_feature_allowed("allow_single_instance_lock"):
+            return True
+    except Exception:
+        pass
+
     global _MUTEX_HANDLE
+    if _MUTEX_HANDLE is not None:
+        release_single_instance_lock()
+
     if sys.platform == "win32":
         try:
             import ctypes
@@ -98,17 +108,20 @@ def acquire_single_instance_lock(window_title: str = WINDOW_TITLE) -> bool:
 
             # Named Win32 Mutex: shared across all processes in the current Windows logon session
             mutex_name = "Local\\HardwareGauntlet_SingleInstance_Mutex_v1"
-            _MUTEX_HANDLE = kernel32.CreateMutexW(None, False, mutex_name)
+            h_mutex = kernel32.CreateMutexW(None, False, mutex_name)
             last_error = kernel32.GetLastError()
             # Win32 ERROR_ALREADY_EXISTS (183): Mutex exists; another instance already holds the primary lock
             ERROR_ALREADY_EXISTS = 183
 
             if last_error == ERROR_ALREADY_EXISTS:
+                if h_mutex:
+                    kernel32.CloseHandle(h_mutex)
                 # Find and focus existing window
                 hwnd = find_existing_window(window_title)
                 if hwnd:
                     focus_window(hwnd)
                 return False
+            _MUTEX_HANDLE = h_mutex
             return True
         except Exception:
             return True
@@ -119,8 +132,16 @@ def acquire_single_instance_lock(window_title: str = WINDOW_TITLE) -> bool:
         lock_file = os.path.join(tempfile.gettempdir(), f"hardware_gauntlet{uid_suffix}.lock")
         try:
             import fcntl
-            _MUTEX_HANDLE = open(lock_file, "w")
-            fcntl.flock(_MUTEX_HANDLE, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return True
+            lock_fd = open(lock_file, "w")
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                _MUTEX_HANDLE = lock_fd
+                return True
+            except Exception:
+                try:
+                    lock_fd.close()
+                except Exception:
+                    pass
+                return False
         except Exception:
             return False

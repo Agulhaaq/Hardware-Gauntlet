@@ -175,7 +175,91 @@ def main():
         help="Rollback any active modular hot-patch to restore factory standalone binary"
     )
 
+    parser.add_argument(
+        "--controls-status",
+        action="store_true",
+        help="Display the current status of all manual governance controls and safety toggles"
+    )
+
+    parser.add_argument(
+        "--control",
+        nargs="?",
+        const="",
+        metavar="KEY=VAL",
+        help="View or update a manual governance setting (e.g. --control allow_stress_engine=on)"
+    )
+
+    parser.add_argument(
+        "--kill-switch",
+        action="store_true",
+        help="Emergency Master Kill Switch: instantly halt all automated, background, and network operations"
+    )
+
+    parser.add_argument(
+        "--resume-controls",
+        action="store_true",
+        help="Deactivate Master Kill Switch and restore manual control policy enforcement"
+    )
+
+    parser.add_argument(
+        "--multi-instance",
+        action="store_true",
+        help="Allow multiple concurrent instances of Hardware Gauntlet to run simultaneously"
+    )
+
+    parser.add_argument(
+        "--cleanup-confirm",
+        action="store_true",
+        help="Confirm and permit file deletions during storage and developer cache cleanups (disables dry-run)"
+    )
+
     args = parser.parse_args()
+
+    if args.controls_status:
+        from hwscan.core.governance import format_status_table
+        print(format_status_table())
+        return
+
+    if args.kill_switch:
+        from hwscan.core.governance import trigger_kill_switch
+        success, msg = trigger_kill_switch(source="manual_cli")
+        print(f"[{'OK' if success else '!'}] {msg}")
+        return
+
+    if args.resume_controls:
+        from hwscan.core.governance import resume_from_kill_switch
+        success, msg = resume_from_kill_switch(source="manual_cli")
+        print(f"[{'OK' if success else '!'}] {msg}")
+        return
+
+    if args.control is not None:
+        from hwscan.core.governance import save_control_setting, get_governance_status
+        ctrl_arg = args.control.strip()
+        if "=" in ctrl_arg:
+            k, v = ctrl_arg.split("=", 1)
+            k = k.strip()
+            v_lower = v.strip().lower()
+            val = v_lower in ("1", "true", "on", "enable", "enabled")
+            success, msg = save_control_setting(k, val, source="manual_cli")
+            print(f"[{'OK' if success else '!'}] {msg}")
+        elif ctrl_arg:
+            st = get_governance_status()["controls"]
+            if ctrl_arg in st:
+                print(f"{ctrl_arg}: {st[ctrl_arg]}")
+            else:
+                print(f"[!] Unknown governance setting: '{ctrl_arg}'")
+        else:
+            from hwscan.core.governance import format_status_table
+            print(format_status_table())
+        return
+
+    if args.multi_instance:
+        from hwscan.core.governance import set_runtime_override
+        set_runtime_override("allow_single_instance_lock", False)
+
+    if args.cleanup_confirm:
+        from hwscan.core.governance import set_runtime_override
+        set_runtime_override("require_cleanup_dry_run", False)
 
     if args.privacy:
         from hwscan.core.privacy import get_privacy_statement
@@ -187,9 +271,10 @@ def main():
         res = purge_local_data()
         if res["success"]:
             print(f"[✓] Data purged successfully. Removed {res['purged_count']} items from {res['directory']}.")
+            return
         else:
             print(f"[!] Warning: Failed to purge some items: {res['error']}")
-        return
+            sys.exit(1)
 
     if args.ephemeral:
         from hwscan.core.user_settings import set_ephemeral_mode
@@ -222,11 +307,15 @@ def main():
             sha = getattr(args, "patch_sha256", "") or ""
             success, msg = apply_patch_bundle(args.apply_patch, expected_sha256=sha)
             print(f"[{'✓' if success else '!'}] {msg}")
+            if not success:
+                sys.exit(1)
             return
 
         if args.rollback_patch:
             success, msg = rollback_patch()
             print(f"[{'✓' if success else '!'}] {msg}")
+            if not success:
+                sys.exit(1)
             return
 
         if args.check_update:

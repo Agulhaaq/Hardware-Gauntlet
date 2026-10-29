@@ -172,11 +172,30 @@ class StressTestEngine:
         on_completion: Optional[Callable[[Dict[str, Any]], None]] = None
     ) -> None:
         """Start hardware stress test across selected subsystems in background threads."""
+        try:
+            from hwscan.core.governance import is_feature_allowed, register_killable_worker, is_kill_switch_active
+            if is_kill_switch_active() or not is_feature_allowed("allow_stress_engine"):
+                if on_completion:
+                    on_completion({
+                        "status": "disabled",
+                        "message": "Hardware stress testing is disabled by manual governance policy (allow_stress_engine=False or kill switch active).",
+                        "passed": False,
+                        "thermal_aborted": False,
+                    })
+                return
+        except Exception:
+            pass
+
         duration_seconds = max(1, duration_seconds)
         with self._state_lock:
             if self._is_running:
                 return
             self._is_running = True
+
+        try:
+            register_killable_worker(self.stop_test)
+        except Exception:
+            pass
 
         self._stop_event.clear()
         self._telemetry_callback = on_telemetry
@@ -215,6 +234,11 @@ class StressTestEngine:
                     pass
             self._cpu_processes.clear()
             self._is_running = False
+            try:
+                from hwscan.core.governance import unregister_killable_worker
+                unregister_killable_worker(self.stop_test)
+            except Exception:
+                pass
 
     def _cpu_worker(self) -> None:
         """Worker thread fallback for maxing out a CPU core with mathematical load."""
@@ -488,8 +512,16 @@ class StressTestEngine:
             freq = psutil.cpu_freq()
             curr_freq_mhz = freq.current if freq else 0.0
 
-            # Emergency Thermal Watchdog
-            if gpu_temp is not None and gpu_temp >= self.CRITICAL_TEMP_CEILING_C:
+            # Emergency Thermal Watchdog & Kill Switch Check
+            try:
+                from hwscan.core.governance import is_kill_switch_active, is_feature_allowed
+                if is_kill_switch_active():
+                    break
+                allow_thermal_abort = is_feature_allowed("allow_thermal_auto_abort")
+            except Exception:
+                allow_thermal_abort = True
+
+            if allow_thermal_abort and gpu_temp is not None and gpu_temp >= self.CRITICAL_TEMP_CEILING_C:
                 self._overheat_ticks += 1
                 if self._overheat_ticks >= self.MAX_OVERHEAT_TICKS:
                     self._emergency_thermal_aborted = True
@@ -538,6 +570,11 @@ class StressTestEngine:
         with self._state_lock:
             self._cpu_processes.clear()
             self._is_running = False
+            try:
+                from hwscan.core.governance import unregister_killable_worker
+                unregister_killable_worker(self.stop_test)
+            except Exception:
+                pass
 
         total_elapsed = round(time.time() - start_time, 1)
         stability_passed = (self._ram_errors == 0 and self._gpu_errors == 0 and not self._emergency_thermal_aborted)

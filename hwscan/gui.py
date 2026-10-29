@@ -1146,6 +1146,29 @@ class HardwareGauntletGUI:
         btn_anon.pack(side=tk.LEFT, padx=3)
         themed_widgets["pill_buttons"].append(btn_anon)
 
+        from hwscan.core.governance import is_kill_switch_active, trigger_kill_switch, resume_from_kill_switch, get_controls_file_path
+
+        def toggle_gui_kill_switch():
+            if is_kill_switch_active():
+                resume_from_kill_switch(source="manual_gui")
+                btn_kill.set_text("🛑 KILL SWITCH")
+                lbl_subtitle.config(text="Master kill switch CLEARED. Normal policies restored.")
+            else:
+                trigger_kill_switch(source="manual_gui")
+                btn_kill.set_text("⚡ RESUME ALL")
+                lbl_subtitle.config(text="🛑 MASTER KILL SWITCH ACTIVATED. All background workers & tasks halted.")
+
+        btn_kill = PillButton(
+            btn_frame,
+            text="⚡ RESUME ALL" if is_kill_switch_active() else "🛑 KILL SWITCH",
+            command=toggle_gui_kill_switch,
+            width=116,
+            height=32,
+            is_primary=False
+        )
+        btn_kill.pack(side=tk.LEFT, padx=3)
+        themed_widgets["pill_buttons"].append(btn_kill)
+
         btn_html = PillButton(btn_frame, text="📄 HTML", command=do_export_html, width=82, height=32, is_primary=False)
         btn_html.pack(side=tk.LEFT, padx=3)
         themed_widgets["pill_buttons"].append(btn_html)
@@ -2205,6 +2228,65 @@ class HardwareGauntletGUI:
         lbl_info_body.pack(anchor="w")
         themed_widgets["surface"].append(lbl_info_body)
         themed_widgets["text_dim"].append(lbl_info_body)
+
+        # Manual Governance & Safety Control Card
+        gov_card = tk.Frame(tools_scroll_content, padx=20, pady=16, highlightthickness=1)
+        gov_card.pack(fill=tk.BOTH, expand=True, pady=(16, 0))
+        themed_widgets["surface"].append(gov_card)
+        themed_widgets["borders"].append(gov_card)
+
+        lbl_gov_title = tk.Label(gov_card, text="CARD 07 — MANUAL GOVERNANCE & EMERGENCY KILL SWITCH", font=("Segoe UI", 11, "bold"))
+        lbl_gov_title.pack(anchor="w")
+        themed_widgets["surface"].append(lbl_gov_title)
+        themed_widgets["text_primary"].append(lbl_gov_title)
+
+        lbl_gov_status = tk.Label(
+            gov_card,
+            text=f"Configuration: {get_controls_file_path()} | Master Kill: {'ACTIVE' if is_kill_switch_active() else 'INACTIVE'}",
+            font=("Segoe UI", 9)
+        )
+        lbl_gov_status.pack(anchor="w", pady=(4, 10))
+        themed_widgets["surface"].append(lbl_gov_status)
+        themed_widgets["text_dim"].append(lbl_gov_status)
+
+        gov_btn_row = tk.Frame(gov_card)
+        gov_btn_row.pack(anchor="w", pady=(0, 10))
+        themed_widgets["surface"].append(gov_btn_row)
+
+        def do_open_controls_file():
+            p = get_controls_file_path()
+            if sys.platform == "win32":
+                os.startfile(p)
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", p])
+            else:
+                subprocess.Popen(["xdg-open", p])
+
+        btn_gov_card_kill = PillButton(
+            gov_btn_row,
+            text="⚡ RESUME ALL" if is_kill_switch_active() else "🛑 KILL SWITCH",
+            command=toggle_gui_kill_switch,
+            width=150,
+            height=34,
+            is_primary=True
+        )
+        btn_gov_card_kill.pack(side=tk.LEFT, padx=(0, 10))
+        themed_widgets["pill_buttons"].append(btn_gov_card_kill)
+
+        btn_open_ctrl = PillButton(gov_btn_row, text="📝 EDIT CONTROLS.JSON", command=do_open_controls_file, width=190, height=34, is_primary=False)
+        btn_open_ctrl.pack(side=tk.LEFT)
+        themed_widgets["pill_buttons"].append(btn_open_ctrl)
+
+        gov_info_text = (
+            "• Plain-Text Governance: All toggles live in controls.json, directly editable by hand.\n"
+            "• Master Kill Switch: Halts all workers, web services, and disk writes instantly.\n"
+            "• Deterministic Overrides: Automation cannot re-enable disabled features without human action.\n"
+            "• Safe Defaults: Corrupt or missing config defaults all background & mutating features to OFF."
+        )
+        lbl_gov_body = tk.Label(gov_card, text=gov_info_text, font=("Segoe UI", 9), justify=tk.LEFT)
+        lbl_gov_body.pack(anchor="w", pady=(6, 0))
+        themed_widgets["surface"].append(lbl_gov_body)
+        themed_widgets["text_dim"].append(lbl_gov_body)
 
         # -------------------------------------------------------------
         # Theme Dispatcher
