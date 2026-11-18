@@ -163,10 +163,10 @@ class CSVReporter:
         return output.getvalue()
 
     def write_file(self, report: HardwareReport, filepath: str, anonymize: bool = False) -> None:
-        """Write HardwareReport directly to a CSV file."""
+        """Write HardwareReport directly to a CSV file with UTF-8 BOM for Excel compatibility."""
         parent = os.path.dirname(os.path.abspath(filepath))
         if parent:
             os.makedirs(parent, exist_ok=True)
         csv_content = self.to_csv(report, anonymize=anonymize)
-        with open(filepath, "w", newline="", encoding="utf-8") as f:
+        with open(filepath, "w", newline="", encoding="utf-8-sig") as f:
             f.write(csv_content)
