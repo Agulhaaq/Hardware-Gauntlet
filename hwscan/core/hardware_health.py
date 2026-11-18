@@ -69,34 +69,39 @@ def audit_thermal_health(
             except Exception:
                 pass
 
-    if cpu_temp is None:
-        # Default baseline nominal reading if hardware sensor is inaccessible
-        cpu_temp = 48.0
+    if cpu_temp is not None:
+        tj_max = 100.0  # Common TjMax across modern Intel Core and AMD Ryzen mobile/desktop chips
+        headroom = max(0.0, tj_max - cpu_temp)
+        dust_or_paste_warning = False
 
-    tj_max = 100.0  # Common TjMax across modern Intel Core and AMD Ryzen mobile/desktop chips
-    headroom = max(0.0, tj_max - cpu_temp)
-    dust_or_paste_warning = False
+        log(f"Measured Package Temperature: {cpu_temp:.1f}°C (CPU Load: {cpu_load:.1f}%) | Thermal Headroom: {headroom:.1f}°C to TjMax.")
 
-    log(f"Measured Package Temperature: {cpu_temp:.1f}°C (CPU Load: {cpu_load:.1f}%) | Thermal Headroom: {headroom:.1f}°C to TjMax.")
-
-    if cpu_temp >= 85.0 and cpu_load <= 25.0:
-        status = "HIGH_IDLE_TEMP_WARNING"
-        dust_or_paste_warning = True
-        log("⚠️ WARNING: High thermal reading detected under low utilization (< 25% CPU).")
-        log("Recommendation: Inspect laptop heatsink exhaust fins for dust felt accumulation, or replace degraded thermal paste (pump-out effect).")
-    elif cpu_temp >= 95.0:
-        status = "THERMAL_THROTTLING_ACTIVE"
-        log("⚠️ ALERT: Core temperature approaching TjMax limit (95°C+). Thermal throttling likely engaged.")
+        if cpu_temp >= 85.0 and cpu_load <= 25.0:
+            status = "HIGH_IDLE_TEMP_WARNING"
+            dust_or_paste_warning = True
+            log("⚠️ WARNING: High thermal reading detected under low utilization (< 25% CPU).")
+            log("Recommendation: Inspect laptop heatsink exhaust fins for dust felt accumulation, or replace degraded thermal paste (pump-out effect).")
+        elif cpu_temp >= 95.0:
+            status = "THERMAL_THROTTLING_ACTIVE"
+            log("⚠️ ALERT: Core temperature approaching TjMax limit (95°C+). Thermal throttling likely engaged.")
+        else:
+            status = "THERMAL_STATE_NOMINAL"
+            log("✓ Thermal state nominal. Adequate cooling margin preserved.")
+        res_temp = round(cpu_temp, 1)
+        res_headroom = round(headroom, 1)
     else:
-        status = "THERMAL_STATE_NOMINAL"
-        log("✓ Thermal state nominal. Adequate cooling margin preserved.")
+        status = "SENSOR_UNAVAILABLE"
+        dust_or_paste_warning = False
+        res_temp = None
+        res_headroom = None
+        log("Notice: Hardware thermal sensors inaccessible without elevated vendor ACPI driver.")
 
     return {
         "category": "thermal_health",
         "status": status,
-        "cpu_temp_c": round(cpu_temp, 1),
+        "cpu_temp_c": res_temp,
         "cpu_load_pct": round(cpu_load, 1),
-        "headroom_c": round(headroom, 1),
+        "headroom_c": res_headroom,
         "dust_or_paste_warning": dust_or_paste_warning,
         "success": True
     }
@@ -272,7 +277,8 @@ def run_hardware_health_suite(log_fn: Optional[Callable[[str], None]] = None) ->
 
     log("=" * 60)
     log("=== HARDWARE HEALTH & LONGEVITY AUDIT COMPLETE ===")
-    log(f"Summary: Temp: {res_therm['cpu_temp_c']}°C | Battery: {'Laptop' if res_batt['has_battery'] else 'Desktop'} | SSD Free: {res_ssd['free_space_percent']}%")
+    temp_disp = f"{res_therm['cpu_temp_c']}°C" if res_therm['cpu_temp_c'] is not None else "N/A"
+    log(f"Summary: Temp: {temp_disp} | Battery: {'Laptop' if res_batt['has_battery'] else 'Desktop'} | SSD Free: {res_ssd['free_space_percent']}%")
     log("=" * 60)
 
     return {

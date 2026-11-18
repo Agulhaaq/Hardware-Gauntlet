@@ -96,7 +96,7 @@ class SystemScanner(BaseScanner):
             else:
                 info.boot_mode = "UEFI" if os.path.exists(r"C:\Windows\Boot\EFI") else "BIOS"
         except Exception:
-            info.boot_mode = "UEFI"
+            info.boot_mode = "Unknown"
 
     def _scan_linux(self, info: SystemInfo) -> None:
         info.os_name = "Linux"

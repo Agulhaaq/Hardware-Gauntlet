@@ -66,7 +66,7 @@ class SecurityScanner(BaseScanner):
                 elif virt.lower() == "false":
                     info.virtualization_enabled = False
             except Exception:
-                info.virtualization_enabled = True
+                info.virtualization_enabled = None
 
     def _scan_linux(self, info: SecurityInfo) -> None:
         mok = run_command(["mokutil", "--sb-state"])
@@ -93,7 +93,7 @@ class SecurityScanner(BaseScanner):
                     with open("/sys/class/tpm/tpm0/tpm_version_major", "r") as f:
                         info.tpm_version = f"{f.read().strip()}.0"
                 except Exception:
-                    info.tpm_version = "2.0"
+                    info.tpm_version = "Unknown"
 
         cpuinfo = run_command(["grep", "-E", "(vmx|svm)", "/proc/cpuinfo"])
         info.virtualization_enabled = bool(cpuinfo)

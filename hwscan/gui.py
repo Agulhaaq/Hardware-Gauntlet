@@ -674,7 +674,7 @@ class BentoSparklineCanvas(tk.Canvas):
         self.w = width
         self.h = height
         self.bar_count = bar_count
-        self.values = [0.30, 0.36, 0.32, 0.44, 0.40, 0.50, 0.46, 0.56, 0.52, 0.62, 0.58, 0.52, 0.60, 0.68, 0.64, 0.72, 0.66, 0.75, 0.70, 0.78]
+        self.values = [0.0] * self.bar_count
         self.bg_color = "#15151a"
         self.bar_color = "#27272e"
         self.bar_mid = "#71717a"
@@ -707,7 +707,11 @@ class BentoSparklineCanvas(tk.Canvas):
     def draw(self):
         self.delete("all")
         n = len(self.values)
-        if n == 0:
+        if n == 0 or all(v == 0.0 for v in self.values):
+            # Draw neutral baseline and empty state text
+            y_mid = self.h // 2
+            self.create_line(8, y_mid, max(10, self.w - 8), y_mid, fill=self.bar_color, dash=(4, 4), width=1)
+            self.create_text(self.w // 2, y_mid, text="No telemetry yet — run scan to profile", fill=self.bar_mid, font=("Segoe UI", 8))
             return
 
         spacing = 4
@@ -1294,7 +1298,7 @@ class HardwareGauntletGUI:
         themed_widgets["cards"].append(lbl_hero_tag)
         themed_widgets["text_primary"].append(lbl_hero_tag)
 
-        lbl_hero_badge = tk.Label(hero_top_bar, text="STABLE", font=("Segoe UI", 8, "bold"), fg="#10b981", bg="#15151a")
+        lbl_hero_badge = tk.Label(hero_top_bar, text="STANDBY", font=("Segoe UI", 8, "bold"), fg="#94a3b8", bg="#15151a")
         lbl_hero_badge.pack(side=tk.RIGHT)
         themed_widgets["cards"].append(lbl_hero_badge)
 
@@ -1315,7 +1319,7 @@ class HardwareGauntletGUI:
         hero_val_row.pack(anchor="w", pady=(0, 2))
         themed_widgets["cards"].append(hero_val_row)
 
-        lbl_hero_temp = tk.Label(hero_val_row, text="58", font=("Segoe UI", 30, "bold"))
+        lbl_hero_temp = tk.Label(hero_val_row, text="--", font=("Segoe UI", 30, "bold"))
         lbl_hero_temp.pack(side=tk.LEFT)
         themed_widgets["cards"].append(lbl_hero_temp)
         themed_widgets["text_primary"].append(lbl_hero_temp)
@@ -1325,7 +1329,7 @@ class HardwareGauntletGUI:
         themed_widgets["cards"].append(lbl_hero_unit)
         themed_widgets["text_dim"].append(lbl_hero_unit)
 
-        lbl_hero_clock = tk.Label(hero_text_col, text="CPU Package Temp • 4.80 GHz Boost", font=("Segoe UI", 8))
+        lbl_hero_clock = tk.Label(hero_text_col, text="CPU Package Temp • Run Scan to Profile", font=("Segoe UI", 8))
         lbl_hero_clock.pack(anchor="w", pady=(0, 4))
         themed_widgets["cards"].append(lbl_hero_clock)
         themed_widgets["text_dim"].append(lbl_hero_clock)
@@ -1357,12 +1361,12 @@ class HardwareGauntletGUI:
         hero_footer.pack(fill=tk.X, side=tk.BOTTOM, pady=(6, 0))
         themed_widgets["cards"].append(hero_footer)
 
-        lbl_hero_tjmax = tk.Label(hero_footer, text="TjMax Delta: 42°C Headroom", font=("Segoe UI", 8, "bold"))
+        lbl_hero_tjmax = tk.Label(hero_footer, text="TjMax Delta: -- Headroom", font=("Segoe UI", 8, "bold"))
         lbl_hero_tjmax.pack(side=tk.LEFT)
         themed_widgets["cards"].append(lbl_hero_tjmax)
         themed_widgets["text_dim"].append(lbl_hero_tjmax)
 
-        lbl_hero_fan = tk.Label(hero_footer, text="Fan: 1,350 RPM", font=("Segoe UI", 8))
+        lbl_hero_fan = tk.Label(hero_footer, text="Fan: --", font=("Segoe UI", 8))
         lbl_hero_fan.pack(side=tk.RIGHT)
         themed_widgets["cards"].append(lbl_hero_fan)
         themed_widgets["text_dim"].append(lbl_hero_fan)
@@ -1390,7 +1394,7 @@ class HardwareGauntletGUI:
         themed_widgets["cards"].append(lbl_tmem_hdr)
         themed_widgets["text_dim"].append(lbl_tmem_hdr)
 
-        lbl_tmem_val = tk.Label(tile_mem, text="8.2 / 32 GB", font=("Segoe UI", 13, "bold"))
+        lbl_tmem_val = tk.Label(tile_mem, text="-- / -- GB", font=("Segoe UI", 13, "bold"))
         lbl_tmem_val.pack(anchor="w", pady=(4, 2))
         themed_widgets["cards"].append(lbl_tmem_val)
         themed_widgets["text_primary"].append(lbl_tmem_val)
@@ -1401,8 +1405,8 @@ class HardwareGauntletGUI:
         themed_widgets["card_alts"].append(mem_bar_bg)
         themed_widgets["borders"].append(mem_bar_bg)
 
-        mem_bar_fill = tk.Frame(mem_bar_bg, height=5, width=65)
-        mem_bar_fill.place(x=0, y=0, relheight=1.0, relwidth=0.26)
+        mem_bar_fill = tk.Frame(mem_bar_bg, height=5, width=0)
+        mem_bar_fill.place(x=0, y=0, relheight=1.0, relwidth=0.0)
 
         def do_trim_ram():
             btn_tmem_trim.set_state(tk.DISABLED)
@@ -1435,7 +1439,7 @@ class HardwareGauntletGUI:
             threading.Thread(target=worker, daemon=True).start()
 
         def do_purge_deep():
-            if not messagebox.askyesno("Deep Storage Hygiene", "Execute deep component store, driver cleanup, and developer cache purge?\n\nThis will safely reclaim gigabytes of disk space."):
+            if not messagebox.askyesno("Deep Storage Hygiene", "Execute deep component store, driver cleanup, and developer cache purge?\n\nThis will safely reclaim disk space."):
                 return
             btn_purge_action.set_state(tk.DISABLED)
             btn_purge_action.set_text("PURGING...")
@@ -1444,8 +1448,14 @@ class HardwareGauntletGUI:
                 def done():
                     btn_purge_action.set_state(tk.NORMAL)
                     btn_purge_action.set_text("✓ PURGED")
-                    messagebox.showinfo("Deep Storage Cleaned", f"Deep OS component and toolchain purge complete!\n\nReclaimed: {res.get('total_freed_formatted', '2.4 GB')}")
-                    root.after(3000, lambda: btn_purge_action.set_text("PURGE 2.4 GB"))
+                    reclaimed = res.get('total_freed_formatted', '0 B')
+                    messagebox.showinfo("Deep Storage Cleaned", f"Deep OS component and toolchain purge complete!\n\nReclaimed: {reclaimed}")
+                    try:
+                        rem_res = clean_storage(dry_run=True)
+                        rem_str = rem_res.get('freed_str', 'STORAGE')
+                        root.after(3000, lambda: btn_purge_action.set_text(f"PURGE {rem_str}"))
+                    except Exception:
+                        root.after(3000, lambda: btn_purge_action.set_text("PURGE STORAGE"))
                 root.after(0, done)
             threading.Thread(target=worker, daemon=True).start()
 
@@ -1464,7 +1474,7 @@ class HardwareGauntletGUI:
         themed_widgets["cards"].append(lbl_tssd_hdr)
         themed_widgets["text_dim"].append(lbl_tssd_hdr)
 
-        lbl_tssd_val = tk.Label(tile_ssd, text="HEALTHY (33% FREE)", font=("Segoe UI", 13, "bold"), fg="#10b981")
+        lbl_tssd_val = tk.Label(tile_ssd, text="-- (--% FREE)", font=("Segoe UI", 13, "bold"), fg="#94a3b8")
         lbl_tssd_val.pack(anchor="w", pady=(4, 2))
         themed_widgets["cards"].append(lbl_tssd_val)
 
@@ -1504,7 +1514,7 @@ class HardwareGauntletGUI:
 
         btn_purge_action = PillButton(
             tile_purge_banner,
-            text="PURGE 2.4 GB",
+            text="PURGE STORAGE",
             command=do_purge_deep,
             width=140,
             height=32,
@@ -1528,7 +1538,7 @@ class HardwareGauntletGUI:
         themed_widgets["cards"].append(lbl_findings_hdr)
         themed_widgets["text_primary"].append(lbl_findings_hdr)
 
-        lbl_findings_badge = tk.Label(findings_hdr_row, text="● OPTIMAL (0 NOTICES)", font=("Segoe UI", 8, "bold"), fg="#10b981", bg="#15151a")
+        lbl_findings_badge = tk.Label(findings_hdr_row, text="● AWAITING SCAN", font=("Segoe UI", 8, "bold"), fg="#94a3b8", bg="#15151a")
         lbl_findings_badge.pack(side=tk.LEFT, padx=(10, 0))
         themed_widgets["cards"].append(lbl_findings_badge)
 
@@ -2572,22 +2582,47 @@ class HardwareGauntletGUI:
             if cpu_pkg_temp is None:
                 try:
                     th = audit_thermal_health(log_fn=None)
-                    cpu_pkg_temp = float(th.get("cpu_temp_c", 58.0))
+                    cpu_pkg_temp = th.get("cpu_temp_c")
                 except Exception:
-                    cpu_pkg_temp = 58.0
-            lbl_hero_temp.config(text=f"{int(round(cpu_pkg_temp))}")
+                    cpu_pkg_temp = None
+
+            if cpu_pkg_temp is not None:
+                lbl_hero_temp.config(text=f"{int(round(cpu_pkg_temp))}")
+                tjmax_delta = max(0.0, 100.0 - cpu_pkg_temp)
+                lbl_hero_tjmax.config(text=f"TjMax Delta: {int(round(tjmax_delta))}°C Headroom")
+                lbl_hero_badge.config(
+                    text="STABLE" if cpu_pkg_temp < 80 else ("WARM" if cpu_pkg_temp < 90 else "THROTTLED"),
+                    fg="#10b981" if cpu_pkg_temp < 80 else ("#f59e0b" if cpu_pkg_temp < 90 else "#ef4444")
+                )
+                load_fraction = min(1.0, max(0.15, cpu_pkg_temp / 100.0))
+            else:
+                lbl_hero_temp.config(text="--")
+                lbl_hero_tjmax.config(text="TjMax Delta: N/A")
+                lbl_hero_badge.config(text="ONLINE", fg="#10b981")
+                load_fraction = 0.20
+
             lbl_hero_clock.config(text=f"{report.cpu.model[:28]} • {format_hz(report.cpu.max_clock_mhz)} Boost")
-            
-            # Update sparkline with relative load/thermal fraction
-            load_fraction = min(1.0, max(0.15, cpu_pkg_temp / 100.0))
             bento_sparkline.update_history(load_fraction)
-            
-            tjmax_delta = max(0.0, 100.0 - cpu_pkg_temp)
-            lbl_hero_tjmax.config(text=f"TjMax Delta: {int(round(tjmax_delta))}°C Headroom")
-            lbl_hero_badge.config(
-                text="STABLE" if cpu_pkg_temp < 80 else ("WARM" if cpu_pkg_temp < 90 else "THROTTLED"),
-                fg="#10b981" if cpu_pkg_temp < 80 else ("#f59e0b" if cpu_pkg_temp < 90 else "#ef4444")
-            )
+
+            # Probe fan speed
+            fan_speed = None
+            if hasattr(psutil, "sensors_fans"):
+                try:
+                    fmap = psutil.sensors_fans()
+                    if fmap:
+                        for f_entries in fmap.values():
+                            for fe in f_entries:
+                                if getattr(fe, "current", 0) > 0:
+                                    fan_speed = fe.current
+                                    break
+                            if fan_speed:
+                                break
+                except Exception:
+                    pass
+            if fan_speed is not None:
+                lbl_hero_fan.config(text=f"Fan: {fan_speed:,} RPM")
+            else:
+                lbl_hero_fan.config(text="Fan: N/A")
 
             # Bento Tile 1: Memory Allocation
             lbl_tmem_val.config(text=f"{format_bytes(report.memory.used_bytes)} / {format_bytes(report.memory.total_bytes)}")
@@ -2595,11 +2630,26 @@ class HardwareGauntletGUI:
             mem_bar_fill.place(x=0, y=0, relheight=1.0, relwidth=max(0.05, min(1.0, mem_pct)))
 
             # Bento Tile 2: SSD Health & TRIM
-            free_pct = 32
+            has_storage_warning = any(w.category == "storage" for w in (report.warnings or []))
+            free_pct = 0
             if report.storage.partitions:
                 p0 = report.storage.partitions[0]
-                free_pct = max(5, int(round((p0.free_bytes / max(1, p0.total_bytes)) * 100)))
-            lbl_tssd_val.config(text=f"HEALTHY ({free_pct}% FREE)")
+                free_pct = max(1, int(round((p0.free_bytes / max(1, p0.total_bytes)) * 100)))
+            if has_storage_warning:
+                lbl_tssd_val.config(text=f"WARNING ({free_pct}% FREE)", fg="#f59e0b")
+            else:
+                lbl_tssd_val.config(text=f"HEALTHY ({free_pct}% FREE)", fg="#10b981")
+
+            # Update Purge Button with real calculated reclaimable bytes
+            try:
+                cs_dry = clean_storage(dry_run=True)
+                f_str = cs_dry.get("freed_str")
+                if f_str and f_str != "0 B":
+                    btn_purge_action.set_text(f"PURGE {f_str}")
+                else:
+                    btn_purge_action.set_text("PURGE STORAGE")
+            except Exception:
+                btn_purge_action.set_text("PURGE STORAGE")
 
             def populate_tree(tree, rows):
                 tree.delete(*tree.get_children())
@@ -2784,8 +2834,30 @@ class HardwareGauntletGUI:
 
             root_drive = os.path.splitdrive(os.path.abspath("."))[0] or "/"
             du = psutil.disk_usage(root_drive)
-            free_pct = max(5, int(round((du.free / max(1, du.total)) * 100)))
-            lbl_tssd_val.config(text=f"HEALTHY ({free_pct}% FREE)")
+            free_pct = max(1, int(round((du.free / max(1, du.total)) * 100)))
+            lbl_tssd_val.config(text=f"AWAITING SCAN ({free_pct}% FREE)")
+
+            # Check for fan sensor availability
+            has_fans = False
+            if hasattr(psutil, "sensors_fans"):
+                try:
+                    fmap = psutil.sensors_fans()
+                    has_fans = bool(fmap)
+                except Exception:
+                    pass
+            if not has_fans:
+                lbl_hero_fan.config(text="Fan: N/A")
+
+            # Asynchronously calculate purgeable storage space without freezing UI
+            def _prime_purge_calc():
+                try:
+                    p_res = clean_storage(dry_run=True)
+                    p_str = p_res.get("freed_str")
+                    if p_str and p_str != "0 B":
+                        root.after(0, lambda: btn_purge_action.set_text(f"PURGE {p_str}"))
+                except Exception:
+                    pass
+            threading.Thread(target=_prime_purge_calc, daemon=True).start()
         except Exception:
             pass
 
