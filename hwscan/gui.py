@@ -1132,7 +1132,12 @@ class HardwareGauntletGUI:
 
         def launch_os_tool(tool_cmd):
             try:
-                subprocess.Popen(tool_cmd, shell=True)
+                import shlex
+                if isinstance(tool_cmd, str):
+                    args = shlex.split(tool_cmd, posix=(sys.platform != "win32"))
+                else:
+                    args = list(tool_cmd)
+                subprocess.Popen(args, shell=False)
             except Exception as err:
                 messagebox.showerror("Tool Error", f"Unable to launch {tool_cmd}:\n{err}")
 

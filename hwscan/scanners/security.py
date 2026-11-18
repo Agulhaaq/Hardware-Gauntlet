@@ -37,21 +37,42 @@ class SecurityScanner(BaseScanner):
         # 2. Fast TPM detection via Registry (~0.0001s)
         try:
             import winreg
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services\TPM") as k:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services\TPM\WMI") as k:
+                ready_storage, _ = winreg.QueryValueEx(k, "TaskReadyForStorage")
+                try:
+                    fw_ver, _ = winreg.QueryValueEx(k, "FirmwareVersionAtLastProvision")
+                except Exception:
+                    fw_ver = None
                 info.tpm_present = True
-                info.tpm_ready = True
-                info.tpm_version = "2.0 (Detected)"
+                info.tpm_ready = bool(ready_storage == 1)
+                info.tpm_version = f"2.0 (FW {fw_ver})" if fw_ver else "2.0 (Detected)"
+        except Exception:
+            try:
+                import winreg
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services\TPM") as k:
+                    info.tpm_present = True
+                    info.tpm_ready = True
+                    info.tpm_version = "2.0 (Detected)"
+            except Exception:
+                pass
+
+        # 3. Virtualization detection via VBS, hypervisor registry, and WMI
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\DeviceGuard") as k:
+                vbs, _ = winreg.QueryValueEx(k, "EnableVirtualizationBasedSecurity")
+                if vbs == 1:
+                    info.virtualization_enabled = True
         except Exception:
             pass
 
-        # 3. Virtualization detection via CPU features & hypervisor registry
-        try:
-            import winreg
-            # Check hypervisor present flag or processor features
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization") as k:
-                info.virtualization_enabled = True
-        except Exception:
-            pass
+        if info.virtualization_enabled is None:
+            try:
+                import winreg
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization") as k:
+                    info.virtualization_enabled = True
+            except Exception:
+                pass
 
         if info.virtualization_enabled is None:
             # Fallback fast powershell query with short timeout (max 2s)
