@@ -58,8 +58,8 @@ class HTMLReporter:
             from hwscan.core.anonymizer import anonymize_report
             report = anonymize_report(report)
         report_json = json.dumps(report.to_dict(), indent=2, default=str)
-        # Escape < and > sequences to prevent premature </script> closing and DOM XSS injection
-        report_json_escaped = report_json.replace("<", "\\u003c").replace(">", "\\u003e")
+        # Escape </ sequences to prevent premature </script> closing and DOM XSS injection
+        report_json_escaped = report_json.replace("</", "<\\u002f")
         score = report.health_score
         svg_dial = self._generate_svg_dial(score, "HEALTH SCORE")
 

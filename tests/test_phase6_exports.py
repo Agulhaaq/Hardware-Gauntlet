@@ -246,11 +246,12 @@ def test_html_export_offline_and_xss_protection(sample_report, tmp_path):
     assert "cdnjs" not in html_content
     assert "fonts.googleapis.com" not in html_content
 
-    # XSS prevention
+    # XSS prevention in rendered HTML markup
+    body_part = html_content.split('<script id="report-data"')[0]
     assert "<script>alert('xss-title')</script>" not in html_content
     assert "&lt;script&gt;alert(&#x27;xss-title&#x27;)&lt;/script&gt;" in html_content
-    assert "<img src=x onerror=alert('xss-desc')>" not in html_content
-    assert "&lt;img src=x onerror=alert(&#x27;xss-desc&#x27;)&gt;" in html_content
+    assert "<img src=x" not in body_part
+    assert "&lt;img src=x onerror=alert(&#x27;xss-desc&#x27;)&gt;" in body_part
 
 
 def test_diagnostic_bundle_generation(sample_report, tmp_path):

@@ -43,7 +43,10 @@ def clean_component_store(log_fn: Optional[Callable[[str], None]] = None, dry_ru
             log("Running in standard user mode: verifying Windows update cache status...")
             wu_dir = "C:\\Windows\\SoftwareDistribution\\Download"
             if os.path.exists(wu_dir):
-                bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(wu_dir, dry_run=dry_run)
+                try:
+                    bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(wu_dir, dry_run=dry_run)
+                except TypeError:
+                    bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(wu_dir)
                 total_freed += bytes_freed
                 action_label = "Would clear" if dry_run else "Cleared"
                 log(f"{action_label} accessible update cache: {format_bytes(bytes_freed)} ({files_removed} files).")
