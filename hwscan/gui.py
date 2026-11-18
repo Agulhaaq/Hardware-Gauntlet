@@ -1547,10 +1547,31 @@ class HardwareGauntletGUI:
         themed_widgets["cards"].append(lbl_findings_hint)
         themed_widgets["text_muted"].append(lbl_findings_hint)
 
+        def sort_treeview_column(tree, col, reverse):
+            items = [(tree.set(k, col), k) for k in tree.get_children("")]
+            if col == "level":
+                sev_rank = {"CRITICAL": 3, "WARNING": 2, "ATTENTION": 1, "READY": 0, "STANDBY": 0, "HEALTHY": 0}
+                items.sort(key=lambda t: (sev_rank.get(str(t[0]).upper(), -1), str(t[0])), reverse=reverse)
+            else:
+                def sort_key(t):
+                    val = t[0]
+                    try:
+                        return (0, float(val))
+                    except (ValueError, TypeError):
+                        return (1, str(val).lower())
+                items.sort(key=sort_key, reverse=reverse)
+
+            for index, (val, k) in enumerate(items):
+                tree.move(k, "", index)
+                tag = "even" if index % 2 == 0 else "odd"
+                tree.item(k, tags=(tag,))
+
+            tree.heading(col, command=lambda: sort_treeview_column(tree, col, not reverse))
+
         tree_warn = ttk.Treeview(findings_card, columns=("level", "category", "details"), show="headings", height=6)
-        tree_warn.heading("level", text="Severity")
-        tree_warn.heading("category", text="Category")
-        tree_warn.heading("details", text="Observation & Recommendation")
+        tree_warn.heading("level", text="Severity", command=lambda: sort_treeview_column(tree_warn, "level", False))
+        tree_warn.heading("category", text="Category", command=lambda: sort_treeview_column(tree_warn, "category", False))
+        tree_warn.heading("details", text="Observation & Recommendation", command=lambda: sort_treeview_column(tree_warn, "details", False))
         tree_warn.column("level", width=110, anchor="center")
         tree_warn.column("category", width=140)
         tree_warn.column("details", width=760)
@@ -2788,6 +2809,18 @@ class HardwareGauntletGUI:
                 copied_text = str(vals[1])
             else:
                 copied_text = " | ".join(str(v) for v in vals)
+
+            if getattr(self, "anonymize_export", False):
+                from hwscan.core.anonymizer import scrub_pii_text
+                import socket
+                copied_text = scrub_pii_text(copied_text)
+                try:
+                    hname = socket.gethostname()
+                    if hname:
+                        copied_text = copied_text.replace(hname, "DESKTOP-ANONYMIZED")
+                except Exception:
+                    pass
+
             root.clipboard_clear()
             root.clipboard_append(copied_text)
             orig_txt = lbl_subtitle.cget("text")
