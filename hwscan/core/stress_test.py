@@ -58,6 +58,46 @@ class StressTestEngine:
     def is_running(self) -> bool:
         return self._is_running
 
+    def get_cpu_temperature(self) -> Optional[float]:
+        """Query CPU package temperature via psutil or WMI thermal zone."""
+        # 1. Cross-platform / Linux psutil
+        try:
+            if hasattr(psutil, "sensors_temperatures"):
+                temps = psutil.sensors_temperatures()
+                if temps:
+                    for k in ["coretemp", "cpu_thermal", "k10temp", "zenpower", "soc_thermal"]:
+                        if k in temps and temps[k]:
+                            for entry in temps[k]:
+                                if getattr(entry, "current", None) and entry.current > 0:
+                                    return float(entry.current)
+                    for k, entries in temps.items():
+                        for entry in entries:
+                            if getattr(entry, "current", None) and entry.current > 0:
+                                return float(entry.current)
+        except Exception:
+            pass
+
+        # 2. Windows WMI MSAcpi_ThermalZoneTemperature fallback
+        if sys.platform == "win32":
+            try:
+                cflags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+                out = subprocess.check_output(
+                    ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                     "Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue | Select-Object -ExpandProperty CurrentTemperature"],
+                    creationflags=cflags,
+                    text=True,
+                    timeout=2
+                ).strip()
+                if out and out.isdigit():
+                    k = int(out)
+                    c = (k - 2732) / 10.0
+                    if 10.0 < c < 125.0:
+                        return c
+            except Exception:
+                pass
+
+        return None
+
     def get_gpu_temperature(self) -> Optional[int]:
         """Query GPU temperature via multi-vendor telemetry (NVIDIA, AMD, Intel, ACPI)."""
         cflags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
@@ -230,6 +270,9 @@ class StressTestEngine:
                     if p.is_alive():
                         p.terminate()
                         p.join(timeout=0.2)
+                        if p.is_alive():
+                            p.kill()
+                            p.join(timeout=0.1)
                 except Exception:
                     pass
             self._cpu_processes.clear()
@@ -490,6 +533,7 @@ class StressTestEngine:
 
         start_time = time.time()
         peak_cpu_load = 0.0
+        peak_cpu_temp = 0.0
         peak_gpu_temp = 0
 
         # Telemetry loop
@@ -500,6 +544,10 @@ class StressTestEngine:
 
             cpu_percent = psutil.cpu_percent(interval=0.5)
             peak_cpu_load = max(peak_cpu_load, cpu_percent)
+
+            cpu_temp = self.get_cpu_temperature()
+            if cpu_temp is not None:
+                peak_cpu_temp = max(peak_cpu_temp, cpu_temp)
 
             gpu_temp = self.get_gpu_temperature()
             if gpu_temp is not None:
@@ -521,7 +569,8 @@ class StressTestEngine:
             except Exception:
                 allow_thermal_abort = True
 
-            if allow_thermal_abort and gpu_temp is not None and gpu_temp >= self.CRITICAL_TEMP_CEILING_C:
+            effective_temp = max(filter(lambda x: x is not None, [gpu_temp, cpu_temp]), default=None)
+            if allow_thermal_abort and effective_temp is not None and effective_temp >= self.CRITICAL_TEMP_CEILING_C:
                 self._overheat_ticks += 1
                 if self._overheat_ticks >= self.MAX_OVERHEAT_TICKS:
                     self._emergency_thermal_aborted = True
@@ -536,6 +585,8 @@ class StressTestEngine:
                 "cpu_percent": cpu_percent,
                 "peak_cpu_load": peak_cpu_load,
                 "cpu_freq_mhz": curr_freq_mhz,
+                "cpu_temp": cpu_temp,
+                "peak_cpu_temp": round(peak_cpu_temp, 1) if peak_cpu_temp > 0 else None,
                 "gpu_temp": gpu_temp,
                 "peak_gpu_temp": peak_gpu_temp,
                 "gpu_util": gpu_util,
@@ -565,6 +616,9 @@ class StressTestEngine:
                 if p.is_alive():
                     p.terminate()
                     p.join(timeout=0.2)
+                    if p.is_alive():
+                        p.kill()
+                        p.join(timeout=0.1)
             except Exception:
                 pass
         with self._state_lock:
@@ -586,6 +640,7 @@ class StressTestEngine:
         final_summary = {
             "total_elapsed": total_elapsed,
             "peak_cpu_load": round(peak_cpu_load, 1),
+            "peak_cpu_temp": round(peak_cpu_temp, 1) if peak_cpu_temp > 0 else None,
             "peak_gpu_temp": peak_gpu_temp if peak_gpu_temp > 0 else None,
             "ram_errors": self._ram_errors,
             "gpu_vram_tested_mb": self._gpu_tested_mb,

@@ -1779,10 +1779,12 @@ class HardwareGauntletGUI:
                 dial_cpu.update_value(f"{cpu_pct:.0f}", cpu_pct, f"{freq/1000:.1f} GHz" if freq > 0 else "ACTIVE")
 
                 gpu_temp = t.get("gpu_temp")
-                if gpu_temp is not None:
-                    t_pct = min(100.0, (gpu_temp / 100.0) * 100.0)
-                    status_str = "NOMINAL" if gpu_temp < 75 else ("WARM" if gpu_temp < 85 else "CRITICAL")
-                    dial_thermal.update_value(str(gpu_temp), t_pct, status_str)
+                cpu_temp = t.get("cpu_temp")
+                eff_temp = max(filter(lambda x: x is not None, [gpu_temp, cpu_temp]), default=None)
+                if eff_temp is not None:
+                    t_pct = min(100.0, (eff_temp / 100.0) * 100.0)
+                    status_str = "NOMINAL" if eff_temp < 75 else ("WARM" if eff_temp < 85 else "CRITICAL")
+                    dial_thermal.update_value(str(int(round(eff_temp))), t_pct, status_str)
                 else:
                     dial_thermal.update_value("NORM", progress, "PASS")
 
@@ -1802,13 +1804,21 @@ class HardwareGauntletGUI:
                 dial_cpu.update_value("0.0", 0.0, "COMPLETE")
                 lbl_stress_status.config(text=f"Status: COMPLETED in {summary.get('total_elapsed', 0)}s • Verdict: {verdict}")
                 log_console(f"Torture benchmark finished. Verdict: {verdict}")
-                log_console(f"Peak CPU Load: {summary.get('peak_cpu_load', 0)}% | Peak GPU Temp: {summary.get('peak_gpu_temp', 'N/A')} °C")
+                
+                t_parts = []
+                if summary.get("peak_cpu_temp"):
+                    t_parts.append(f"Peak CPU Temp: {summary['peak_cpu_temp']} °C")
+                if summary.get("peak_gpu_temp"):
+                    t_parts.append(f"Peak GPU Temp: {summary['peak_gpu_temp']} °C")
+                t_str = " | ".join(t_parts) if t_parts else "Peak Thermals: N/A"
+
+                log_console(f"Peak CPU Load: {summary.get('peak_cpu_load', 0)}% | {t_str}")
                 log_console(f"RAM Integrity Errors: {summary.get('ram_errors', 0)}")
                 if summary.get("gpu_vram_tested_mb", 0) > 0:
                     log_console(f"GPU VRAM Tortured: {summary.get('gpu_vram_tested_mb')} MB ({summary.get('gpu_backend')}) | Errors: {summary.get('gpu_vram_errors', 0)}")
                 if summary.get("disk_write_speed", 0) > 0:
                     log_console(f"Disk Sequential Write: {summary.get('disk_write_speed')} MB/s | Read: {summary.get('disk_read_speed')} MB/s")
-                messagebox.showinfo("Stress Test Complete", f"Hardware Torture Benchmark Finished!\n\nVerdict: {verdict}\nPeak CPU Load: {summary.get('peak_cpu_load', 0)}%\nPeak GPU Temp: {summary.get('peak_gpu_temp', 'N/A')} °C\nRAM Bit Errors: {summary.get('ram_errors', 0)}")
+                messagebox.showinfo("Stress Test Complete", f"Hardware Torture Benchmark Finished!\n\nVerdict: {verdict}\nPeak CPU Load: {summary.get('peak_cpu_load', 0)}%\n{t_str}\nRAM Bit Errors: {summary.get('ram_errors', 0)}")
             root.after(0, update)
 
         def start_stress():
