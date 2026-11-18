@@ -17,14 +17,22 @@ from hwscan.core.utils import format_bytes, get_current_os, run_command, is_admi
 from hwscan.core.cleanup import _safe_remove_dir_contents
 
 
-def clean_component_store(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
+def clean_component_store(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optional[bool] = None) -> Dict[str, Any]:
     """Consolidate and clean system component store (WinSxS / Package managers)."""
     def log(msg: str):
         if log_fn:
             log_fn(msg)
 
+    if dry_run is None:
+        try:
+            from hwscan.core.governance import is_feature_allowed
+            dry_run = is_feature_allowed("require_cleanup_dry_run")
+        except Exception:
+            dry_run = True
+
     os_type = get_current_os()
-    log(f"Starting Component Store Optimization [{os_type.upper()}]...")
+    mode_tag = "[DRY-RUN PREVIEW]" if dry_run else "[ACTIVE PURGE]"
+    log(f"Starting Component Store Optimization {mode_tag} [{os_type.upper()}]...")
 
     admin = is_admin()
     total_freed = 0
@@ -35,11 +43,13 @@ def clean_component_store(log_fn: Optional[Callable[[str], None]] = None) -> Dic
             log("Running in standard user mode: verifying Windows update cache status...")
             wu_dir = "C:\\Windows\\SoftwareDistribution\\Download"
             if os.path.exists(wu_dir):
-                bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(wu_dir)
+                bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(wu_dir, dry_run=dry_run)
                 total_freed += bytes_freed
-                log(f"Cleared accessible update cache: {format_bytes(bytes_freed)} ({files_removed} files).")
+                action_label = "Would clear" if dry_run else "Cleared"
+                log(f"{action_label} accessible update cache: {format_bytes(bytes_freed)} ({files_removed} files).")
             return {
                 "category": "component_store",
+                "dry_run": dry_run,
                 "status": "requires_elevation",
                 "admin": False,
                 "freed_bytes": total_freed,
@@ -47,22 +57,25 @@ def clean_component_store(log_fn: Optional[Callable[[str], None]] = None) -> Dic
                 "success": True
             }
 
-        log("Executing DISM component store cleanup (purging superseded update components)...")
-        try:
-            cmd = ["dism.exe", "/Online", "/Cleanup-Image", "/StartComponentCleanup"]
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                timeout=180
-            )
-            if proc.returncode == 0:
-                log("✓ DISM component store cleanup completed successfully.")
-            else:
-                log(f"DISM finished with status code {proc.returncode}.")
-        except Exception as ex:
-            log(f"DISM execution notice: {ex}")
+        if dry_run:
+            log("[DRY-RUN] DISM component store cleanup (/StartComponentCleanup) skipped in preview mode.")
+        else:
+            log("Executing DISM component store cleanup (purging superseded update components)...")
+            try:
+                cmd = ["dism.exe", "/Online", "/Cleanup-Image", "/StartComponentCleanup"]
+                proc = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    timeout=180
+                )
+                if proc.returncode == 0:
+                    log("✓ DISM component store cleanup completed successfully.")
+                else:
+                    log(f"DISM finished with status code {proc.returncode}.")
+            except Exception as ex:
+                log(f"DISM execution notice: {ex}")
 
     elif os_type == "linux":
         # Package manager cache cleaning
@@ -73,12 +86,15 @@ def clean_component_store(log_fn: Optional[Callable[[str], None]] = None) -> Dic
         ]:
             if shutil.which(pkg_mgr):
                 if admin:
-                    log(f"Purging {pkg_mgr} package manager archive cache...")
-                    try:
-                        subprocess.run(cmd, capture_output=True, timeout=30)
-                        log(f"✓ {pkg_mgr} cache purged.")
-                    except Exception as ex:
-                        log(f"Notice: {ex}")
+                    if dry_run:
+                        log(f"[DRY-RUN] {pkg_mgr} cache purge command skipped in preview mode.")
+                    else:
+                        log(f"Purging {pkg_mgr} package manager archive cache...")
+                        try:
+                            subprocess.run(cmd, capture_output=True, timeout=30)
+                            log(f"✓ {pkg_mgr} cache purged.")
+                        except Exception as ex:
+                            log(f"Notice: {ex}")
                 else:
                     log(f"Notice: Root privileges required for system {pkg_mgr} cache purge.")
                 break
@@ -87,14 +103,16 @@ def clean_component_store(log_fn: Optional[Callable[[str], None]] = None) -> Dic
         # macOS Software Update cache
         upd_cache = "/Library/Updates"
         if os.path.exists(upd_cache) and admin:
-            bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(upd_cache)
+            bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(upd_cache, dry_run=dry_run)
             total_freed += bytes_freed
-            log(f"Cleared macOS update staging cache: {format_bytes(bytes_freed)}.")
+            action_label = "Would clear" if dry_run else "Cleared"
+            log(f"{action_label} macOS update staging cache: {format_bytes(bytes_freed)}.")
         else:
             log("macOS software catalog verified.")
 
     return {
         "category": "component_store",
+        "dry_run": dry_run,
         "admin": admin,
         "freed_bytes": total_freed,
         "freed_str": format_bytes(total_freed),
@@ -102,14 +120,22 @@ def clean_component_store(log_fn: Optional[Callable[[str], None]] = None) -> Dic
     }
 
 
-def clean_driver_and_kernel_store(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
+def clean_driver_and_kernel_store(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optional[bool] = None) -> Dict[str, Any]:
     """Audit and prune superseded driver packages and kernel headers."""
     def log(msg: str):
         if log_fn:
             log_fn(msg)
 
+    if dry_run is None:
+        try:
+            from hwscan.core.governance import is_feature_allowed
+            dry_run = is_feature_allowed("require_cleanup_dry_run")
+        except Exception:
+            dry_run = True
+
     os_type = get_current_os()
-    log(f"Starting Driver & Kernel Store Analysis [{os_type.upper()}]...")
+    mode_tag = "[DRY-RUN PREVIEW]" if dry_run else "[ACTIVE PURGE]"
+    log(f"Starting Driver & Kernel Store Analysis {mode_tag} [{os_type.upper()}]...")
 
     oem_drivers_count = 0
 
@@ -141,12 +167,15 @@ def clean_driver_and_kernel_store(log_fn: Optional[Callable[[str], None]] = None
         # Superseded kernel header cleanups
         if shutil.which("apt-get"):
             if is_admin():
-                log("Autoremoving superseded kernel headers and orphaned packages...")
-                try:
-                    subprocess.run(["apt-get", "-y", "autoremove", "--purge"], capture_output=True, timeout=60)
-                    log("✓ Superseded packages pruned.")
-                except Exception as ex:
-                    log(f"Notice: {ex}")
+                if dry_run:
+                    log("[DRY-RUN] apt-get autoremove skipped in preview mode.")
+                else:
+                    log("Autoremoving superseded kernel headers and orphaned packages...")
+                    try:
+                        subprocess.run(["apt-get", "-y", "autoremove", "--purge"], capture_output=True, timeout=60)
+                        log("✓ Superseded packages pruned.")
+                    except Exception as ex:
+                        log(f"Notice: {ex}")
             else:
                 log("Notice: Root privileges required for kernel package purge.")
 
@@ -155,19 +184,28 @@ def clean_driver_and_kernel_store(log_fn: Optional[Callable[[str], None]] = None
 
     return {
         "category": "driver_store",
+        "dry_run": dry_run,
         "packages_detected": oem_drivers_count,
         "success": True
     }
 
 
-def optimize_system_storage_overhead(log_fn: Optional[Callable[[str], None]] = None, reduce_hibernation: bool = True) -> Dict[str, Any]:
+def optimize_system_storage_overhead(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optional[bool] = None, reduce_hibernation: bool = True) -> Dict[str, Any]:
     """Optimize system power overhead (hiberfil.sys), bloated journals, and local snapshots."""
     def log(msg: str):
         if log_fn:
             log_fn(msg)
 
+    if dry_run is None:
+        try:
+            from hwscan.core.governance import is_feature_allowed
+            dry_run = is_feature_allowed("require_cleanup_dry_run")
+        except Exception:
+            dry_run = True
+
     os_type = get_current_os()
-    log(f"Starting System Overhead Optimization [{os_type.upper()}]...")
+    mode_tag = "[DRY-RUN PREVIEW]" if dry_run else "[ACTIVE PURGE]"
+    log(f"Starting System Overhead Optimization {mode_tag} [{os_type.upper()}]...")
 
     if os_type == "windows":
         # Hibernation file sizing
@@ -180,22 +218,25 @@ def optimize_system_storage_overhead(log_fn: Optional[Callable[[str], None]] = N
                 pass
 
         if is_admin() and reduce_hibernation:
-            # Setting hibernation to reduced mode preserves Fast Startup while shrinking hiberfil.sys to ~40% of RAM size
-            log("Configuring Hibernation to Reduced Mode (saving ~60% disk overhead while keeping Fast Startup)...")
-            try:
-                res = subprocess.run(
-                    ["powercfg.exe", "/h", "/type", "reduced"],
-                    capture_output=True,
-                    text=True,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                    timeout=10
-                )
-                if res.returncode == 0:
-                    log("✓ Hibernation image reduced successfully.")
-                else:
-                    log(f"Notice: powercfg returned {res.returncode}.")
-            except Exception as ex:
-                log(f"Powercfg notice: {ex}")
+            if dry_run:
+                log("[DRY-RUN] Hibernation image reduction (powercfg /h /type reduced) skipped in preview mode.")
+            else:
+                # Setting hibernation to reduced mode preserves Fast Startup while shrinking hiberfil.sys to ~40% of RAM size
+                log("Configuring Hibernation to Reduced Mode (saving ~60% disk overhead while keeping Fast Startup)...")
+                try:
+                    res = subprocess.run(
+                        ["powercfg.exe", "/h", "/type", "reduced"],
+                        capture_output=True,
+                        text=True,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        timeout=10
+                    )
+                    if res.returncode == 0:
+                        log("✓ Hibernation image reduced successfully.")
+                    else:
+                        log(f"Notice: powercfg returned {res.returncode}.")
+                except Exception as ex:
+                    log(f"Powercfg notice: {ex}")
 
         # Shadow copies overview
         if is_admin():
@@ -209,26 +250,33 @@ def optimize_system_storage_overhead(log_fn: Optional[Callable[[str], None]] = N
     elif os_type == "linux":
         # Journalctl log vacuuming
         if shutil.which("journalctl"):
-            log("Vacuuming systemd system journals older than 3 days...")
-            try:
-                cmd = ["journalctl", "--vacuum-time=3d", "--vacuum-size=300M"]
-                subprocess.run(cmd, capture_output=True, timeout=15)
-                log("✓ System journals vacuumed to < 300MB.")
-            except Exception as ex:
-                log(f"Notice: {ex}")
+            if dry_run:
+                log("[DRY-RUN] System journal vacuuming skipped in preview mode.")
+            else:
+                log("Vacuuming systemd system journals older than 3 days...")
+                try:
+                    cmd = ["journalctl", "--vacuum-time=3d", "--vacuum-size=300M"]
+                    subprocess.run(cmd, capture_output=True, timeout=15)
+                    log("✓ System journals vacuumed to < 300MB.")
+                except Exception as ex:
+                    log(f"Notice: {ex}")
 
     elif os_type == "macos":
         # APFS local snapshots thinning
         if shutil.which("tmutil"):
-            log("Thinning bloated APFS Time Machine local snapshots...")
-            try:
-                subprocess.run(["tmutil", "thinlocalsnapshots", "/", "1000000000", "4"], capture_output=True, timeout=20)
-                log("✓ APFS local snapshots thinned.")
-            except Exception as ex:
-                log(f"Notice: {ex}")
+            if dry_run:
+                log("[DRY-RUN] APFS local snapshot thinning skipped in preview mode.")
+            else:
+                log("Thinning bloated APFS Time Machine local snapshots...")
+                try:
+                    subprocess.run(["tmutil", "thinlocalsnapshots", "/", "1000000000", "4"], capture_output=True, timeout=20)
+                    log("✓ APFS local snapshots thinned.")
+                except Exception as ex:
+                    log(f"Notice: {ex}")
 
     return {
         "category": "storage_overhead",
+        "dry_run": dry_run,
         "success": True
     }
 
@@ -361,36 +409,45 @@ def clean_developer_caches(log_fn: Optional[Callable[[str], None]] = None, dry_r
     }
 
 
-def run_deep_system_optimization(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
+def run_deep_system_optimization(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optional[bool] = None) -> Dict[str, Any]:
     """Execute end-to-end deep software system optimization suite."""
     def log(msg: str):
         if log_fn:
             log_fn(msg)
 
+    if dry_run is None:
+        try:
+            from hwscan.core.governance import is_feature_allowed
+            dry_run = is_feature_allowed("require_cleanup_dry_run")
+        except Exception:
+            dry_run = True
+
     os_type = get_current_os()
+    mode_tag = "[DRY-RUN PREVIEW]" if dry_run else "[ACTIVE PURGE]"
     log("=" * 60)
-    log(f"=== COMMENCING ADVANCED DEEP SOFTWARE CLEANUP [{os_type.upper()}] ===")
+    log(f"=== COMMENCING ADVANCED DEEP SOFTWARE CLEANUP {mode_tag} [{os_type.upper()}] ===")
     log("=" * 60)
 
     # 1. Component Store
     log("[Stage 1/4] Optimizing OS Component Store & Update Packages...")
-    res_comp = clean_component_store(log_fn=log)
+    res_comp = clean_component_store(log_fn=log, dry_run=dry_run)
 
     # 2. Driver Store
     log("[Stage 2/4] Auditing Driver Packages & Kernel Extensions...")
-    res_drv = clean_driver_and_kernel_store(log_fn=log)
+    res_drv = clean_driver_and_kernel_store(log_fn=log, dry_run=dry_run)
 
     # 3. Storage Overhead
     log("[Stage 3/4] Optimizing Power Overhead (hiberfil) & Log Journals...")
-    res_ovh = optimize_system_storage_overhead(log_fn=log)
+    res_ovh = optimize_system_storage_overhead(log_fn=log, dry_run=dry_run)
 
     # 4. Developer Caches
     log("[Stage 4/4] Purging Toolchain & Developer Artifacts...")
-    res_dev = clean_developer_caches(log_fn=log)
+    res_dev = clean_developer_caches(log_fn=log, dry_run=dry_run)
 
     log("=" * 60)
-    log("=== ADVANCED DEEP SOFTWARE CLEANUP COMPLETE ===")
-    log(f"Summary: Component Store [OK] | Driver Store [OK] | Overhead [OK] | Dev Caches [{res_dev['freed_str']} freed]")
+    log(f"=== ADVANCED DEEP SOFTWARE CLEANUP COMPLETE {mode_tag} ===")
+    action_label = "would be freed" if dry_run else "freed"
+    log(f"Summary: Component Store [OK] | Driver Store [OK] | Overhead [OK] | Dev Caches [{res_dev.get('freed_str', '0 B')} {action_label}]")
     log("=" * 60)
 
     total_freed_bytes = res_dev.get("freed_bytes", 0) + res_comp.get("freed_bytes", 0)
@@ -398,6 +455,7 @@ def run_deep_system_optimization(log_fn: Optional[Callable[[str], None]] = None)
 
     return {
         "os": os_type,
+        "dry_run": dry_run,
         "component_store": res_comp,
         "driver_store": res_drv,
         "storage_overhead": res_ovh,

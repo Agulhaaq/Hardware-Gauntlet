@@ -176,7 +176,7 @@ def clean_storage(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optio
         for tmp_dir in ["/tmp", "/var/tmp"]:
             if os.path.exists(tmp_dir):
                 log(f"Scanning and cleaning accessible files in {tmp_dir}...")
-                b, f, d = _safe_remove_dir_contents(tmp_dir)
+                b, f, d = _safe_remove_dir_contents(tmp_dir, dry_run=dry_run)
                 total_bytes += b
                 total_files += f
                 total_dirs += d
@@ -191,7 +191,7 @@ def clean_storage(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optio
         for cdir in linux_cache_dirs:
             if os.path.exists(cdir):
                 log(f"Purging safe application cache: {cdir}...")
-                b, f, d = _safe_remove_dir_contents(cdir)
+                b, f, d = _safe_remove_dir_contents(cdir, dry_run=dry_run)
                 total_bytes += b
                 total_files += f
                 total_dirs += d
@@ -200,7 +200,7 @@ def clean_storage(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optio
         trash_dir = os.path.expanduser("~/.local/share/Trash")
         if os.path.exists(trash_dir):
             log("Emptying user Trash (~/.local/share/Trash)...")
-            b, f, d = _safe_remove_dir_contents(trash_dir)
+            b, f, d = _safe_remove_dir_contents(trash_dir, dry_run=dry_run)
             total_bytes += b
             total_files += f
             total_dirs += d
@@ -215,7 +215,7 @@ def clean_storage(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optio
         for cdir in mac_cache_dirs:
             if os.path.exists(cdir):
                 log(f"Purging safe application cache: {cdir}...")
-                b, f, d = _safe_remove_dir_contents(cdir)
+                b, f, d = _safe_remove_dir_contents(cdir, dry_run=dry_run)
                 total_bytes += b
                 total_files += f
                 total_dirs += d
@@ -224,7 +224,7 @@ def clean_storage(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optio
         mac_trash = os.path.expanduser("~/.Trash")
         if os.path.exists(mac_trash):
             log("Emptying macOS Trash (~/.Trash)...")
-            b, f, d = _safe_remove_dir_contents(mac_trash)
+            b, f, d = _safe_remove_dir_contents(mac_trash, dry_run=dry_run)
             total_bytes += b
             total_files += f
             total_dirs += d
@@ -232,7 +232,7 @@ def clean_storage(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optio
         # macOS Temporary items
         for p in ["/tmp", os.path.expanduser("~/Library/Logs")]:
             if os.path.exists(p):
-                b, f, d = _safe_remove_dir_contents(p)
+                b, f, d = _safe_remove_dir_contents(p, dry_run=dry_run)
                 total_bytes += b
                 total_files += f
                 total_dirs += d
@@ -458,20 +458,28 @@ def clean_network_cache(log_fn: Optional[Callable[[str], None]] = None) -> Dict[
     }
 
 
-def run_full_system_cleanup(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
+def run_full_system_cleanup(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optional[bool] = None) -> Dict[str, Any]:
     """Run comprehensive end-to-end multi-tier system cleanup (Storage + RAM + CPU + Network)."""
     def log(msg: str):
         if log_fn:
             log_fn(msg)
 
+    if dry_run is None:
+        try:
+            from hwscan.core.governance import is_feature_allowed
+            dry_run = is_feature_allowed("require_cleanup_dry_run")
+        except Exception:
+            dry_run = True
+
     os_type = get_current_os()
+    mode_tag = "[DRY-RUN PREVIEW]" if dry_run else "[ACTIVE PURGE]"
     log("=" * 60)
-    log(f"=== COMMENCING FULL SYSTEM OPTIMIZATION PIPELINE [{os_type.upper()}] ===")
+    log(f"=== COMMENCING FULL SYSTEM OPTIMIZATION PIPELINE {mode_tag} [{os_type.upper()}] ===")
     log("=" * 60)
 
     # 1. Storage
     log("[Stage 1/4] Executing Storage & Cache Purge...")
-    res_storage = clean_storage(log_fn=log)
+    res_storage = clean_storage(log_fn=log, dry_run=dry_run)
 
     # 2. RAM
     log("[Stage 2/4] Executing RAM & Working Set Memory Reclamation...")
@@ -486,12 +494,13 @@ def run_full_system_cleanup(log_fn: Optional[Callable[[str], None]] = None) -> D
     res_net = clean_network_cache(log_fn=log)
 
     log("=" * 60)
-    log(f"=== FULL SYSTEM OPTIMIZATION COMPLETE ===")
-    log(f"Summary: Freed {res_storage['freed_str']} storage | Reclaimed {res_ram['reclaimed_str']} RAM | Scanned {res_cpu['processes_scanned']} tasks.")
+    log(f"=== FULL SYSTEM OPTIMIZATION COMPLETE {mode_tag} ===")
+    log(f"Summary: Storage [{res_storage['freed_str']}] | Reclaimed {res_ram['reclaimed_str']} RAM | Scanned {res_cpu['processes_scanned']} tasks.")
     log("=" * 60)
 
     return {
         "os": os_type,
+        "dry_run": dry_run,
         "storage": res_storage,
         "ram": res_ram,
         "cpu": res_cpu,

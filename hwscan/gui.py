@@ -1439,7 +1439,21 @@ class HardwareGauntletGUI:
             threading.Thread(target=worker, daemon=True).start()
 
         def do_purge_deep():
-            if not messagebox.askyesno("Deep Storage Hygiene", "Execute deep component store, driver cleanup, and developer cache purge?\n\nThis will safely reclaim disk space."):
+            confirm_msg = (
+                "Execute Deep Storage Hygiene & OS Maintenance?\n\n"
+                "Target Scope:\n"
+                "  • Windows Component Store (WinSxS superseded packages & update cache)\n"
+                "  • Driver Store (Superseded OEM INF catalog audit)\n"
+                "  • System Storage Overhead (hiberfil.sys, error reports, shader caches)\n"
+                "  • Developer Toolchain Caches (Pip, NPM, Cargo, Docker, Go, Gradle)\n"
+                "  • User & System Temp Files (unlocked contents of %TEMP% and Temp)\n\n"
+                "Safety Guarantees:\n"
+                "  • Locked and in-use files are skipped automatically.\n"
+                "  • No personal documents, registry entries, or active drivers are removed.\n"
+                "  • Complies with active dry-run governance policy.\n\n"
+                "Do you want to proceed?"
+            )
+            if not messagebox.askyesno("Confirm Deep Storage Purge", confirm_msg):
                 return
             btn_purge_action.set_state(tk.DISABLED)
             btn_purge_action.set_text("PURGING...")
@@ -1449,7 +1463,9 @@ class HardwareGauntletGUI:
                     btn_purge_action.set_state(tk.NORMAL)
                     btn_purge_action.set_text("✓ PURGED")
                     reclaimed = res.get('total_freed_formatted', '0 B')
-                    messagebox.showinfo("Deep Storage Cleaned", f"Deep OS component and toolchain purge complete!\n\nReclaimed: {reclaimed}")
+                    is_dry = res.get('dry_run', False)
+                    status_text = f"Preview Reclaimable: {reclaimed}" if is_dry else f"Reclaimed: {reclaimed}"
+                    messagebox.showinfo("Deep Storage Cleaned", f"Deep OS component and toolchain maintenance complete!\n\n{status_text}")
                     try:
                         rem_res = clean_storage(dry_run=True)
                         rem_str = rem_res.get('freed_str', 'STORAGE')
@@ -2046,7 +2062,29 @@ class HardwareGauntletGUI:
         log_clean(f"All-Round System Optimizer online for {platform.system()} ({platform.machine()}).")
         log_clean("Select a subsystem optimization module below or trigger full pipeline.")
 
+        DESTRUCTIVE_CLEANUP_ACTIONS = {
+            "Storage Purge": "User Temporary directory (%TEMP%), Windows system Temp, crash dumps, and error reports.",
+            "Component Store Optimization": "Windows Update download cache and superseded update components.",
+            "Developer Cache Purge": "Python Pip wheel cache, NPM global cache, Docker dangling images/build cache, and Cargo/Go/Gradle caches.",
+            "Deep Software & OS Component Suite": "WinSxS component store, superseded drivers audit, hiberfil sizing, and developer caches.",
+            "Full Standard Optimization Pipeline": "Temporary storage files, cache queues, memory working sets, and DNS resolver."
+        }
+
         def run_cleanup_worker(action_name: str, target_fn: Callable):
+            if action_name in DESTRUCTIVE_CLEANUP_ACTIONS:
+                scope = DESTRUCTIVE_CLEANUP_ACTIONS[action_name]
+                msg = (
+                    f"Execute {action_name}?\n\n"
+                    f"Target scope:\n{scope}\n\n"
+                    "Safety Guarantees:\n"
+                    "• Locked and in-use files will be skipped automatically.\n"
+                    "• No personal files or active system drivers will be deleted.\n\n"
+                    "Do you want to proceed?"
+                )
+                if not messagebox.askyesno(f"Confirm {action_name}", msg):
+                    log_clean(f"Action '{action_name}' cancelled by user.")
+                    return
+
             def worker():
                 root.after(0, lambda: log_clean(f"Executing: {action_name}..."))
                 try:
