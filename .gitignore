@@ -42,6 +42,7 @@ patches/
 !DECISIONS.md
 !UPGRADE_REPORT.md
 !CLEANUP_DECISIONS.md
+!QA_REPORT.md
 
 # Environment and secrets
 .env
