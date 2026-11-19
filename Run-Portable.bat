@@ -8,6 +8,11 @@ echo ==========================================================
 echo Starting Hardware Gauntlet immediately without installation...
 echo.
 
+if exist "%~dp0dist\HardwareGauntlet.exe" (
+    start "" "%~dp0dist\HardwareGauntlet.exe"
+    exit
+)
+
 if exist "%~dp0HardwareGauntlet.exe" (
     start "" "%~dp0HardwareGauntlet.exe"
     exit

@@ -2112,7 +2112,8 @@ class HardwareGauntletGUI:
                     if res is None or (isinstance(res, dict) and res.get("success", True)):
                         root.after(0, lambda: log_clean(f"✓ {action_name} executed successfully."))
                 except Exception as ex:
-                    root.after(0, lambda: log_clean(f"Execution error: {ex}"))
+                    err_msg = str(ex)
+                    root.after(0, lambda msg=err_msg: log_clean(f"Execution error: {msg}"))
 
             threading.Thread(target=worker, daemon=True).start()
 
@@ -2815,6 +2816,7 @@ class HardwareGauntletGUI:
                 rep = self.engine.run_full_scan()
                 root.after(0, update_ui_with_report, rep)
             except Exception as ex:
+                err_msg = str(ex)
                 def on_error():
                     self._is_scanning = False
                     btn_scan.set_state(tk.NORMAL)
@@ -2822,7 +2824,7 @@ class HardwareGauntletGUI:
                     btn_overview_scan.set_state(tk.NORMAL)
                     btn_overview_scan.set_text("▶ RUN SCAN")
                     dial_health.update_value("ERR", 0.0, "FAILED")
-                    lbl_subtitle.config(text=f"Scan error: {ex}")
+                    lbl_subtitle.config(text=f"Scan error: {err_msg}")
                     messagebox.showerror("Scan Failed", f"Hardware diagnostic scan encountered an error:\n{ex}")
                 root.after(0, on_error)
 

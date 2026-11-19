@@ -634,7 +634,7 @@ def start_server(
 ) -> None:
     """Start the Hardware Gauntlet web portal and API server."""
     try:
-        from hwscan.core.governance import is_feature_allowed, is_kill_switch_active, register_killable_worker, unregister_killable_worker
+        from hwscan.core.governance import is_feature_allowed, is_kill_switch_active, register_killable_worker
         if is_kill_switch_active() or not is_feature_allowed("allow_embedded_web_server"):
             print("[!] GOVERNANCE: Embedded web server is disabled by manual governance policy (allow_embedded_web_server=False or kill switch active).")
             print("[!] To enable, edit controls.json or run: python scripts/manual_control.py set allow_embedded_web_server on")

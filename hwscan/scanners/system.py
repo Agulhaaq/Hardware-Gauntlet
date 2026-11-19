@@ -70,7 +70,7 @@ class SystemScanner(BaseScanner):
                 with open("/proc/uptime", "r") as f:
                     return float(f.readline().split()[0])
             else:
-                out = run_command(["uptime"])
+                run_command(["uptime"])
                 return 0.0
         except Exception:
             return 0.0
