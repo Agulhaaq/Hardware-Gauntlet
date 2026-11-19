@@ -53,6 +53,9 @@ class StressTestEngine:
         self.MAX_OVERHEAT_TICKS = 3
         self._overheat_ticks = 0
         self._emergency_thermal_aborted = False
+        self._last_cpu_temp_time = 0.0
+        self._cached_cpu_temp: Optional[float] = None
+        self._wmi_cpu_temp_available = True
 
     @property
     def is_running(self) -> bool:
@@ -60,6 +63,12 @@ class StressTestEngine:
 
     def get_cpu_temperature(self) -> Optional[float]:
         """Query CPU package temperature via psutil or WMI thermal zone."""
+        now = time.time()
+        if now - self._last_cpu_temp_time < 2.0:
+            return self._cached_cpu_temp
+
+        self._last_cpu_temp_time = now
+
         # 1. Cross-platform / Linux psutil
         try:
             if hasattr(psutil, "sensors_temperatures"):
@@ -69,16 +78,18 @@ class StressTestEngine:
                         if k in temps and temps[k]:
                             for entry in temps[k]:
                                 if getattr(entry, "current", None) and entry.current > 0:
-                                    return float(entry.current)
+                                    self._cached_cpu_temp = float(entry.current)
+                                    return self._cached_cpu_temp
                     for k, entries in temps.items():
                         for entry in entries:
                             if getattr(entry, "current", None) and entry.current > 0:
-                                return float(entry.current)
+                                self._cached_cpu_temp = float(entry.current)
+                                return self._cached_cpu_temp
         except Exception:
             pass
 
-        # 2. Windows WMI MSAcpi_ThermalZoneTemperature fallback
-        if sys.platform == "win32":
+        # 2. Windows WMI MSAcpi_ThermalZoneTemperature fallback (only if supported)
+        if sys.platform == "win32" and self._wmi_cpu_temp_available:
             try:
                 cflags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
                 out = subprocess.check_output(
@@ -92,10 +103,14 @@ class StressTestEngine:
                     k = int(out)
                     c = (k - 2732) / 10.0
                     if 10.0 < c < 125.0:
+                        self._cached_cpu_temp = c
                         return c
+                else:
+                    self._wmi_cpu_temp_available = False
             except Exception:
-                pass
+                self._wmi_cpu_temp_available = False
 
+        self._cached_cpu_temp = None
         return None
 
     def get_gpu_temperature(self) -> Optional[int]:
