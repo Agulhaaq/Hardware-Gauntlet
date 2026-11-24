@@ -41,9 +41,6 @@ patches/
 *.md
 !README.md
 !SECURITY.md
-!AUDIT.md
-!DECISIONS.md
-!UPGRADE_REPORT.md
 !CLEANUP_DECISIONS.md
 !QA_REPORT.md
 

@@ -11,11 +11,13 @@ echo "Starting Hardware Gauntlet immediately without installation..."
 echo ""
 
 # Check for prebuilt native binary
-if [[ "$OSTYPE" == "linux"* ]] && [ -f "$DIR/dist/hwscan-linux-x64" ]; then
-    "$DIR/dist/hwscan-linux-x64" "$@"
+if [ -f "$DIR/hwscan-linux-x64" ]; then
+    chmod +x "$DIR/hwscan-linux-x64"
+    "$DIR/hwscan-linux-x64" "$@"
     exit 0
-elif [[ "$OSTYPE" == "darwin"* ]] && [ -f "$DIR/dist/hwscan-macos-universal" ]; then
-    "$DIR/dist/hwscan-macos-universal" "$@"
+elif [ -f "$DIR/dist/hwscan-linux-x64" ]; then
+    chmod +x "$DIR/dist/hwscan-linux-x64"
+    "$DIR/dist/hwscan-linux-x64" "$@"
     exit 0
 fi
 
