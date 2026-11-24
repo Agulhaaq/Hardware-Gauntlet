@@ -519,7 +519,16 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         self._send_method_not_allowed()
 
+    def _drain_request_body(self):
+        try:
+            content_length = int(self.headers.get("Content-Length", 0))
+            if content_length > 0:
+                self.rfile.read(min(content_length, 65536))
+        except Exception:
+            pass
+
     def _send_method_not_allowed(self):
+        self._drain_request_body()
         self.send_response(405)
         self._send_security_headers("application/json; charset=utf-8")
         self.send_header("Allow", "GET, HEAD")

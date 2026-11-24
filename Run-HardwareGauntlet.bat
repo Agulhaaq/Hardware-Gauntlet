@@ -29,12 +29,12 @@ goto menu
 :run_single_instance
 echo.
 echo [*] Launching Hardware Gauntlet (Single Instance)...
-if exist "%~dp0dist\HardwareGauntlet.exe" (
-    start "" "%~dp0dist\HardwareGauntlet.exe"
-    exit
-)
 if exist "%~dp0HardwareGauntlet.exe" (
     start "" "%~dp0HardwareGauntlet.exe"
+    exit
+)
+if exist "%~dp0dist\HardwareGauntlet.exe" (
+    start "" "%~dp0dist\HardwareGauntlet.exe"
     exit
 )
 start "" pythonw -m hwscan.gui
@@ -44,10 +44,10 @@ exit
 echo.
 echo [*] Running Hardware Diagnostic Engine...
 echo.
-if exist "%~dp0dist\HardwareGauntlet.exe" (
+if exist "%~dp0HardwareGauntlet.exe" (
+    "%~dp0HardwareGauntlet.exe"
+) else if exist "%~dp0dist\HardwareGauntlet.exe" (
     "%~dp0dist\HardwareGauntlet.exe"
-) else if exist "%~dp0dist\hwscan-windows-x64.exe" (
-    "%~dp0dist\hwscan-windows-x64.exe"
 ) else (
     python -m hwscan
 )

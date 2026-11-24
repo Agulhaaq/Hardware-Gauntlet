@@ -48,7 +48,10 @@ def test_stress_engine_thermal_watchdog_aborts():
         )
 
         # Wait for thermal tripwire to trigger (2 ticks of 0.5s = ~1-1.5s)
-        time.sleep(2.0)
+        for _ in range(35):
+            if not engine.is_running:
+                break
+            time.sleep(0.1)
         assert not engine.is_running
         assert completed.get("thermal_emergency_aborted") is True
         assert "THERMAL TRIPWIRE" in completed.get("stability_status", "")

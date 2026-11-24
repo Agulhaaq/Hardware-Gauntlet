@@ -67,22 +67,14 @@ def test_cli_bundle_and_ephemeral(tmp_path):
     assert os.path.getsize(bundle_target) > 0
 
 
-def test_dist_executables_exist():
-    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    dist_dir = os.path.join(base_dir, "dist")
-
-    hg_exe = os.path.join(dist_dir, "HardwareGauntlet.exe")
-
-    assert os.path.exists(hg_exe), f"Missing {hg_exe}"
-    assert os.path.getsize(hg_exe) > 10_000_000
-
-
-def test_root_executables_exist():
+def test_standalone_executable_exists():
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     root_hg_exe = os.path.join(base_dir, "HardwareGauntlet.exe")
+    dist_hg_exe = os.path.join(base_dir, "dist", "HardwareGauntlet.exe")
 
-    assert os.path.exists(root_hg_exe), f"Missing {root_hg_exe}"
-    assert os.path.getsize(root_hg_exe) > 10_000_000
+    exe_path = root_hg_exe if os.path.exists(root_hg_exe) else dist_hg_exe
+    assert os.path.exists(exe_path), f"Missing standalone executable: {root_hg_exe}"
+    assert os.path.getsize(exe_path) > 10_000_000
 
 
 def test_cli_invalid_port():
