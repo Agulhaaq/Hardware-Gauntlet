@@ -10,22 +10,16 @@ Tests:
 
 import os
 import sys
-import socket
-import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
 from hwscan.scanners.security import SecurityScanner
 from hwscan.core.system_info import HardwareScannerEngine
 from hwscan.core.stress_test import StressTestEngine
-from hwscan.reporters.html_reporter import HTMLReporter
 from hwscan.core.update_channel import download_and_apply_patch, ChannelManifest
 
 
 def test_zero_network_traffic_during_scan_and_stress():
     """Verify that no outbound socket connections are attempted during core operations."""
-    real_create_connection = socket.create_connection
-    real_socket_connect = socket.socket.connect
-
     connections_attempted = []
 
     def mock_connect(self, address):

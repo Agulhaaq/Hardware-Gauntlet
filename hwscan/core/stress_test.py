@@ -80,7 +80,7 @@ class StressTestEngine:
                                 if getattr(entry, "current", None) and entry.current > 0:
                                     self._cached_cpu_temp = float(entry.current)
                                     return self._cached_cpu_temp
-                    for k, entries in temps.items():
+                    for _k, entries in temps.items():
                         for entry in entries:
                             if getattr(entry, "current", None) and entry.current > 0:
                                 self._cached_cpu_temp = float(entry.current)
@@ -100,8 +100,8 @@ class StressTestEngine:
                     timeout=2
                 ).strip()
                 if out and out.isdigit():
-                    k = int(out)
-                    c = (k - 2732) / 10.0
+                    raw_kelvin = int(out)
+                    c = (raw_kelvin - 2732) / 10.0
                     if 10.0 < c < 125.0:
                         self._cached_cpu_temp = c
                         return c
@@ -141,7 +141,7 @@ class StressTestEngine:
             ).strip()
             if out:
                 data = json.loads(out)
-                for k, v in data.items():
+                for _k, v in data.items():
                     if "Temperature (Sensor edge)" in v:
                         return int(float(v["Temperature (Sensor edge)"]))
         except Exception:
@@ -202,7 +202,7 @@ class StressTestEngine:
             ).strip()
             if out:
                 data = json.loads(out)
-                for k, v in data.items():
+                for _k, v in data.items():
                     if "GPU use (%)" in v:
                         return int(float(v["GPU use (%)"]))
         except Exception:
@@ -584,7 +584,8 @@ class StressTestEngine:
             except Exception:
                 allow_thermal_abort = True
 
-            effective_temp = max(filter(lambda x: x is not None, [gpu_temp, cpu_temp]), default=None)
+            valid_temps = [float(t) for t in (gpu_temp, cpu_temp) if t is not None]
+            effective_temp = max(valid_temps) if valid_temps else None
             if allow_thermal_abort and effective_temp is not None and effective_temp >= self.CRITICAL_TEMP_CEILING_C:
                 self._overheat_ticks += 1
                 if self._overheat_ticks >= self.MAX_OVERHEAT_TICKS:

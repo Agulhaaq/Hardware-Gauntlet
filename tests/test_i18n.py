@@ -1,7 +1,7 @@
 """Unit tests for Hardware Gauntlet i18n localization engine."""
 
 import unittest
-from hwscan.core.i18n import set_locale, get_locale, _t, load_locale
+from hwscan.core.i18n import set_locale, get_locale, _t
 
 
 class TestI18n(unittest.TestCase):

@@ -9,10 +9,8 @@ Tests:
 """
 
 import os
-import sys
 import json
 import csv
-import io
 import zipfile
 import socket
 import getpass

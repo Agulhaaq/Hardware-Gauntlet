@@ -14,12 +14,13 @@ import sys
 import platform
 import time
 import math
+import shutil
 import subprocess
 import webbrowser
 import threading
 import inspect
 import psutil
-from typing import Optional, Dict, Any, Callable, Tuple
+from typing import Optional, Dict, Any, Callable, Tuple, List, Sequence, Union
 
 from PIL import Image, ImageDraw, ImageTk
 
@@ -75,7 +76,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
 
-THEMES = {
+THEMES: Dict[str, Dict[str, Any]] = {
     "dark": {
         "name": "dark",
         "bg": "#08080a",
@@ -390,7 +391,7 @@ class RadialDialWidget(tk.Canvas):
 
     def __init__(self, parent, size: int = 176, title: str = "GAUGE", value_str: str = "--", unit: str = "", sub_str: str = "READY", percent: float = 0.0, **kwargs):
         super().__init__(parent, width=size, height=size, highlightthickness=0, **kwargs)
-        self.size = size
+        self.dial_size = size
         self.title_text = title
         self.value_str = value_str
         self.unit = unit
@@ -422,7 +423,7 @@ class RadialDialWidget(tk.Canvas):
         self._last_rendered_pct = -1.0
         self.draw()
 
-    def update_value(self, value_str: str, percent: float = 0.0, sub_str: str = "", unit: str = None):
+    def update_value(self, value_str: str, percent: float = 0.0, sub_str: str = "", unit: Optional[str] = None):
         self.value_str = value_str
         self.percent = max(0.0, min(100.0, percent))
         if sub_str:
@@ -434,8 +435,8 @@ class RadialDialWidget(tk.Canvas):
     def draw(self):
         # 1. Re-render smooth ticks image with Pillow 2x supersampling if percentage changed
         scale = 2
-        w_s = self.size * scale
-        h_s = self.size * scale
+        w_s = self.dial_size * scale
+        h_s = self.dial_size * scale
 
         # Only recompute dial bitmap if percentage changed or theme invalidated
         pct_key = round(self.percent, 1)
@@ -475,13 +476,13 @@ class RadialDialWidget(tk.Canvas):
                 draw.line([(x1, y1), (x2, y2)], fill=col, width=line_w)
 
             # High-grade Lanczos downscale for silky smooth anti-aliased lines
-            smooth_img = img.resize((self.size, self.size), Image.Resampling.LANCZOS)
+            smooth_img = img.resize((self.dial_size, self.dial_size), Image.Resampling.LANCZOS)
             self._current_photo = ImageTk.PhotoImage(smooth_img)
 
         # 2. Update Canvas image and text objects
         self.delete("all")
-        cx = int(round(self.size / 2.0))
-        cy = int(round(self.size / 2.0))
+        cx = int(round(self.dial_size / 2.0))
+        cy = int(round(self.dial_size / 2.0))
 
         if self._current_photo:
             self.create_image(0, 0, anchor="nw", image=self._current_photo)
@@ -490,7 +491,7 @@ class RadialDialWidget(tk.Canvas):
         val_font_size = 20 if len(display_val) <= 4 else 15
         self.create_text(cx, cy - 8, text=display_val, fill=self.text_color, font=("Segoe UI", val_font_size, "bold"))
         self.create_text(cx, cy + 16, text=self.sub_str.upper(), fill=self.dim_color, font=("Segoe UI", 8, "bold"))
-        self.create_text(cx, self.size - 20, text=self.title_text.upper(), fill=self.dim_color, font=("Segoe UI", 8, "bold"))
+        self.create_text(cx, self.dial_size - 20, text=self.title_text.upper(), fill=self.dim_color, font=("Segoe UI", 8, "bold"))
 
 
 class PillToggle(tk.Canvas):
@@ -890,6 +891,42 @@ class BubbleCapsuleStrip(tk.Canvas):
             self.create_image(int(round(self._current_knob_x)), int(round(self.track_y + 3)), anchor="nw", image=knob_img)
 
 
+def resolve_os_tool_command(tool_cmd: Union[str, Sequence[str], Sequence[Sequence[str]]]) -> List[str]:
+    """Resolve an OS diagnostic tool command or candidate fallback list using safe direct arguments."""
+    import shlex
+    if isinstance(tool_cmd, str):
+        return shlex.split(tool_cmd, posix=(sys.platform != "win32"))
+    items = list(tool_cmd)
+    if not items:
+        return []
+    if isinstance(items[0], (list, tuple)):
+        candidates = [list(c) for c in items if c]
+        for cand in candidates:
+            if shutil.which(cand[0]):
+                return cand
+        return candidates[0] if candidates else []
+    return [str(x) for x in items]
+
+
+def _hide_standalone_console_if_double_clicked() -> None:
+    """Hide the auto-created console window on Windows when launched directly from Explorer."""
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        user32 = ctypes.windll.user32
+        pids = (ctypes.c_uint * 2)()
+        count = kernel32.GetConsoleProcessList(pids, 2)
+        # count == 1 means this executable spawned its own dedicated console window (Explorer double-click)
+        if count == 1:
+            hwnd = kernel32.GetConsoleWindow()
+            if hwnd:
+                user32.ShowWindow(hwnd, 0)  # SW_HIDE
+    except Exception:
+        pass
+
+
 def enable_high_dpi_awareness() -> None:
     """Enable Per-Monitor v2 or System DPI awareness on Windows systems for razor-sharp rendering."""
     if sys.platform == "win32":
@@ -924,8 +961,9 @@ class HardwareGauntletGUI:
         self.csv_reporter = CSVReporter()
         self.bundle_reporter = DiagnosticBundleReporter()
         self.current_report = None
-        self.current_theme = get_setting("theme", "dark")
-        self.anonymize_export = get_setting("anonymize_export", False)
+        theme_val = get_setting("theme", "dark")
+        self.current_theme = theme_val if theme_val in THEMES else "dark"
+        self.anonymize_export = bool(get_setting("anonymize_export", False))
         self._is_scanning = False
 
     def run(self, prefer_engine: str = "auto") -> None:
@@ -980,7 +1018,7 @@ class HardwareGauntletGUI:
             except Exception:
                 pass
 
-        themed_widgets = {
+        themed_widgets: Dict[str, List[Any]] = {
             "root_bg": [root],
             "surface": [],
             "cards": [],
@@ -1132,11 +1170,9 @@ class HardwareGauntletGUI:
 
         def launch_os_tool(tool_cmd):
             try:
-                import shlex
-                if isinstance(tool_cmd, str):
-                    args = shlex.split(tool_cmd, posix=(sys.platform != "win32"))
-                else:
-                    args = list(tool_cmd)
+                args = resolve_os_tool_command(tool_cmd)
+                if not args:
+                    raise ValueError("No valid executable command specified.")
                 subprocess.Popen(args, shell=False)
             except Exception as err:
                 messagebox.showerror("Tool Error", f"Unable to launch {tool_cmd}:\n{err}")
@@ -1155,16 +1191,38 @@ class HardwareGauntletGUI:
         btn_anon.pack(side=tk.LEFT, padx=3)
         themed_widgets["pill_buttons"].append(btn_anon)
 
-        from hwscan.core.governance import is_kill_switch_active, trigger_kill_switch, resume_from_kill_switch, get_controls_file_path
+        from hwscan.core.governance import (
+            get_controls_file_path,
+            initialize_controls_file_if_missing,
+            is_feature_allowed,
+            is_kill_switch_active,
+            resume_from_kill_switch,
+            save_control_setting,
+            trigger_kill_switch,
+        )
+
+        gov_ui_refs: Dict[str, Any] = {}
+
+        def _sync_kill_switch_ui(active: bool) -> None:
+            btn_text = "⚡ RESUME ALL" if active else "🛑 KILL SWITCH"
+            btn_kill.set_text(btn_text)
+            card_btn = gov_ui_refs.get("card_btn")
+            if card_btn is not None:
+                card_btn.set_text(btn_text)
+            gov_lbl = gov_ui_refs.get("status_lbl")
+            if gov_lbl is not None:
+                gov_lbl.config(
+                    text=f"Configuration: {get_controls_file_path()} | Master Kill: {'ACTIVE' if active else 'INACTIVE'}"
+                )
 
         def toggle_gui_kill_switch():
             if is_kill_switch_active():
                 resume_from_kill_switch(source="manual_gui")
-                btn_kill.set_text("🛑 KILL SWITCH")
+                _sync_kill_switch_ui(False)
                 lbl_subtitle.config(text="Master kill switch CLEARED. Normal policies restored.")
             else:
                 trigger_kill_switch(source="manual_gui")
-                btn_kill.set_text("⚡ RESUME ALL")
+                _sync_kill_switch_ui(True)
                 lbl_subtitle.config(text="🛑 MASTER KILL SWITCH ACTIVATED. All background workers & tasks halted.")
 
         btn_kill = PillButton(
@@ -1217,8 +1275,8 @@ class HardwareGauntletGUI:
         ]
 
         tab_names = ["overview", "stress", "cpu", "memory", "gpu", "storage", "security", "utilities"]
-        tab_pages = []
-        tab_pills = []
+        tab_pages: List[tk.Frame] = []
+        tab_pills: List[PillButton] = []
         active_tab_idx = [0]
 
         def switch_tab(target_idx: int):
@@ -1466,11 +1524,19 @@ class HardwareGauntletGUI:
                 res = run_deep_system_optimization()
                 def done():
                     btn_purge_action.set_state(tk.NORMAL)
-                    btn_purge_action.set_text("✓ PURGED")
                     reclaimed = res.get('total_freed_formatted', '0 B')
                     is_dry = res.get('dry_run', False)
-                    status_text = f"Preview Reclaimable: {reclaimed}" if is_dry else f"Reclaimed: {reclaimed}"
-                    messagebox.showinfo("Deep Storage Cleaned", f"Deep OS component and toolchain maintenance complete!\n\n{status_text}")
+                    if is_dry:
+                        btn_purge_action.set_text("PREVIEWED")
+                        messagebox.showinfo(
+                            "Dry-Run Preview Complete",
+                            f"Dry-run inspection finished (no files deleted per controls.json require_cleanup_dry_run=true).\n\n"
+                            f"Preview Reclaimable: {reclaimed}\n\n"
+                            f"To enable live file deletion, set 'require_cleanup_dry_run': false via EDIT CONTROLS.JSON in Utilities."
+                        )
+                    else:
+                        btn_purge_action.set_text("✓ PURGED")
+                        messagebox.showinfo("Deep Storage Cleaned", f"Deep OS component and toolchain maintenance complete!\n\nReclaimed: {reclaimed}")
                     try:
                         rem_res = clean_storage(dry_run=True)
                         rem_str = rem_res.get('freed_str', 'STORAGE')
@@ -1582,7 +1648,7 @@ class HardwareGauntletGUI:
                         return (1, str(val).lower())
                 items.sort(key=sort_key, reverse=reverse)
 
-            for index, (val, k) in enumerate(items):
+            for index, (_val, k) in enumerate(items):
                 tree.move(k, "", index)
                 tag = "even" if index % 2 == 0 else "odd"
                 tree.item(k, tags=(tag,))
@@ -1762,16 +1828,11 @@ class HardwareGauntletGUI:
             add_quick_tool("📈 PERF REPORT (perfmon)", "perfmon.exe /report")
             add_quick_tool("⚡ WINSAT BENCHMARK", "winsat.exe formal")
             add_quick_tool("🎮 DIRECTX DIAGNOSTIC", "dxdiag.exe")
-        elif sys.platform == "darwin":
-            add_quick_tool("🧠 MEMORY MONITOR", "open -a 'Activity Monitor'")
-            add_quick_tool("📈 SYSTEM PROFILER", "system_profiler SPHardwareDataType")
-            add_quick_tool("⚡ STORAGE CHECK", "diskutil list")
-            add_quick_tool("🎮 DISPLAY REPORT", "system_profiler SPDisplaysDataType")
         else:
-            add_quick_tool("🧠 MEMORY CHECK", "free -h")
-            add_quick_tool("📈 SYSTEM TOP", "x-terminal-emulator -e top || gnome-system-monitor")
-            add_quick_tool("⚡ STORAGE IO", "x-terminal-emulator -e iostat -x 1 5 || df -h")
-            add_quick_tool("🎮 PCI BUS REPORT", "x-terminal-emulator -e lspci")
+            add_quick_tool("🧠 MEMORY CHECK", [["x-terminal-emulator", "-e", "sh", "-c", "free -h; read -p 'Press Enter...'"], ["gnome-terminal", "--", "bash", "-c", "free -h; read -p 'Press Enter...'"], ["gnome-system-monitor"], ["xfce4-taskmanager"]])
+            add_quick_tool("📈 SYSTEM TOP", [["gnome-system-monitor"], ["plasma-systemmonitor"], ["xfce4-taskmanager"], ["x-terminal-emulator", "-e", "top"], ["xterm", "-e", "top"]])
+            add_quick_tool("⚡ STORAGE IO", [["x-terminal-emulator", "-e", "iostat", "-x", "1", "5"], ["gnome-terminal", "--", "iostat", "-x", "1", "5"], ["gnome-disks"], ["baobab"]])
+            add_quick_tool("🎮 PCI BUS REPORT", [["x-terminal-emulator", "-e", "sh", "-c", "lspci; read -p 'Press Enter...'"], ["gnome-terminal", "--", "bash", "-c", "lspci; read -p 'Press Enter...'"], ["hardinfo"]])
 
         # Stress Execution logic
         def on_stress_telemetry(t: Dict[str, Any]):
@@ -1801,11 +1862,20 @@ class HardwareGauntletGUI:
 
         def on_stress_complete(summary: Dict[str, Any]):
             def update():
-                stress_progress["value"] = 100
                 btn_start_stress.set_state(tk.NORMAL)
                 btn_stop_stress.set_state(tk.DISABLED)
 
-                verdict = summary.get("stability_status", "PASSED")
+                if summary.get("status") == "disabled":
+                    stress_progress["value"] = 0
+                    dial_cpu.update_value("OFF", 0.0, "DISABLED")
+                    msg = summary.get("message", "Hardware stress testing is disabled by governance policy.")
+                    lbl_stress_status.config(text=f"Status: DISABLED • {msg}")
+                    log_console(f"[GOVERNANCE] {msg}")
+                    messagebox.showwarning("Stress Test Disabled", msg)
+                    return
+
+                stress_progress["value"] = 100
+                verdict = summary.get("stability_status", "PASSED" if summary.get("passed", True) else "FAILED")
                 dial_cpu.update_value("0.0", 0.0, "COMPLETE")
                 lbl_stress_status.config(text=f"Status: COMPLETED in {summary.get('total_elapsed', 0)}s • Verdict: {verdict}")
                 log_console(f"Torture benchmark finished. Verdict: {verdict}")
@@ -1827,6 +1897,25 @@ class HardwareGauntletGUI:
             root.after(0, update)
 
         def start_stress():
+            if is_kill_switch_active():
+                messagebox.showwarning(
+                    "Master Kill Switch Active",
+                    "Cannot start stress torture while the Master Kill Switch is active.\n\nClick '⚡ RESUME ALL' to restore operations."
+                )
+                return
+
+            if not is_feature_allowed("allow_stress_engine"):
+                enable_ok = messagebox.askyesno(
+                    "Enable Stress Engine?",
+                    "Hardware stress testing is currently disabled by manual governance policy (controls.json).\n\n"
+                    "Would you like to enable 'allow_stress_engine' and run the torture benchmark now?"
+                )
+                if not enable_ok:
+                    log_console("Stress test cancelled: allow_stress_engine remains disabled.")
+                    return
+                save_control_setting("allow_stress_engine", True, source="manual_gui")
+                log_console("[GOVERNANCE] Stress engine manually enabled via GUI confirmation.")
+
             duration_map = {0: 15, 1: 30, 2: 60, 3: 120}
             dur = duration_map.get(combo_duration.current(), 30)
 
@@ -2013,16 +2102,11 @@ class HardwareGauntletGUI:
             add_tool_card(tools_grid, "📈 Task Manager", "Real-time thread utilization", "taskmgr.exe")
             add_tool_card(tools_grid, "💾 Disk Management", "Partition layouts & health", "diskmgmt.msc")
             add_tool_card(tools_grid, "ℹ️ System Info", "MSInfo32 firmware tables", "msinfo32.exe")
-        elif sys.platform == "darwin":
-            add_tool_card(tools_grid, "📈 Activity Monitor", "Real-time thread utilization", "open -a 'Activity Monitor'")
-            add_tool_card(tools_grid, "💾 Disk Utility", "Partition layouts & health", "open -a 'Disk Utility'")
-            add_tool_card(tools_grid, "ℹ️ System Info", "Hardware & firmware specs", "open -a 'System Information'")
-            add_tool_card(tools_grid, "📜 System Console", "Kernel logs & diagnostic reports", "open -a 'Console'")
         else:
-            add_tool_card(tools_grid, "📈 System Monitor", "Real-time thread utilization", "gnome-system-monitor")
-            add_tool_card(tools_grid, "💾 Disk Utility", "Partition layouts & health", "gnome-disks")
-            add_tool_card(tools_grid, "ℹ️ Hardware Lister", "Kernel hardware topology", "hardinfo")
-            add_tool_card(tools_grid, "🔌 Device Control", "Drivers & PCI/USB buses", "x-terminal-emulator -e lspci")
+            add_tool_card(tools_grid, "📈 System Monitor", "Real-time thread utilization", [["gnome-system-monitor"], ["plasma-systemmonitor"], ["xfce4-taskmanager"], ["x-terminal-emulator", "-e", "top"]])
+            add_tool_card(tools_grid, "💾 Disk Utility", "Partition layouts & health", [["gnome-disks"], ["partitionmanager"], ["gparted"], ["baobab"]])
+            add_tool_card(tools_grid, "ℹ️ Hardware Lister", "Kernel hardware topology", [["hardinfo"], ["kinfocenter"], ["x-terminal-emulator", "-e", "lscpu"], ["gnome-terminal", "--", "lscpu"]])
+            add_tool_card(tools_grid, "🔌 Device Control", "Drivers & PCI/USB buses", [["x-terminal-emulator", "-e", "sh", "-c", "lspci; read -p 'Press Enter...'"], ["gnome-terminal", "--", "bash", "-c", "lspci; read -p 'Press Enter...'"], ["xterm", "-e", "lspci"]])
 
         # -------------------------------------------------------------
         # CARD 05 — All-Round System Optimization (Storage, RAM, CPU & Network)
@@ -2333,17 +2417,16 @@ class HardwareGauntletGUI:
         lbl_gov_status.pack(anchor="w", pady=(4, 10))
         themed_widgets["surface"].append(lbl_gov_status)
         themed_widgets["text_dim"].append(lbl_gov_status)
+        gov_ui_refs["status_lbl"] = lbl_gov_status
 
         gov_btn_row = tk.Frame(gov_card)
         gov_btn_row.pack(anchor="w", pady=(0, 10))
         themed_widgets["surface"].append(gov_btn_row)
 
         def do_open_controls_file():
-            p = get_controls_file_path()
+            p = initialize_controls_file_if_missing()
             if sys.platform == "win32":
                 os.startfile(p)
-            elif sys.platform == "darwin":
-                subprocess.Popen(["open", p])
             else:
                 subprocess.Popen(["xdg-open", p])
 
@@ -2357,6 +2440,7 @@ class HardwareGauntletGUI:
         )
         btn_gov_card_kill.pack(side=tk.LEFT, padx=(0, 10))
         themed_widgets["pill_buttons"].append(btn_gov_card_kill)
+        gov_ui_refs["card_btn"] = btn_gov_card_kill
 
         btn_open_ctrl = PillButton(gov_btn_row, text="📝 EDIT CONTROLS.JSON", command=do_open_controls_file, width=190, height=34, is_primary=False)
         btn_open_ctrl.pack(side=tk.LEFT)
@@ -2709,7 +2793,7 @@ class HardwareGauntletGUI:
             free_pct = 0
             if report.storage.partitions:
                 p0 = report.storage.partitions[0]
-                free_pct = max(1, int(round((p0.free_bytes / max(1, p0.total_bytes)) * 100)))
+                free_pct = max(0, int(round((p0.free_bytes / max(1, p0.total_bytes)) * 100)))
             if has_storage_warning:
                 lbl_tssd_val.config(text=f"WARNING ({free_pct}% FREE)", fg="#f59e0b")
             else:
@@ -2799,9 +2883,14 @@ class HardwareGauntletGUI:
             populate_tree(tree_storage, storage_rows)
 
             # Security & Network
+            tpm_details = (
+                f"Spec: {report.security.tpm_version or '2.0'} - Hardware cryptography & BitLocker anchor"
+                if report.security.tpm_present
+                else "Not Detected (Disabled in BIOS or No TPM Hardware)"
+            )
             sec_rows = [
                 ("UEFI Secure Boot", "Enabled" if report.security.secure_boot else "Disabled", "Protects boot integrity against unauthorized bootloaders and rootkits"),
-                ("TPM 2.0 Security", "Active" if report.security.tpm_present else "Not Detected", f"Spec: {report.security.tpm_version or '2.0'} - Hardware cryptography & BitLocker anchor"),
+                ("TPM 2.0 Security", "Active" if report.security.tpm_present else "Not Detected", tpm_details),
                 ("Hardware Virtualization", "Enabled" if report.security.virtualization_enabled else "Disabled", "Firmware virtualization enabled for WSL2, Hyper-V, Docker, and VMs")
             ]
             for iface in report.network.interfaces:
@@ -2825,7 +2914,7 @@ class HardwareGauntletGUI:
                     btn_overview_scan.set_text("▶ RUN SCAN")
                     dial_health.update_value("ERR", 0.0, "FAILED")
                     lbl_subtitle.config(text=f"Scan error: {err_msg}")
-                    messagebox.showerror("Scan Failed", f"Hardware diagnostic scan encountered an error:\n{ex}")
+                    messagebox.showerror("Scan Failed", f"Hardware diagnostic scan encountered an error:\n{err_msg}")
                 root.after(0, on_error)
 
         def on_window_close():
@@ -2886,8 +2975,11 @@ class HardwareGauntletGUI:
             tree.bind("<Double-1>", on_tree_double_click)
 
         # Productivity Hotkeys
+        def _bind_tab_hotkey(key_num: int, tab_idx: int) -> None:
+            root.bind(f"<Control-Key-{key_num}>", lambda _e: switch_tab(tab_idx))
+
         for num in range(1, min(9, len(tab_pages) + 1)):
-            root.bind(f"<Control-Key-{num}>", lambda e, idx=num-1: switch_tab(idx))
+            _bind_tab_hotkey(num, num - 1)
 
         root.bind("<F5>", lambda e: do_scan())
         root.bind("<Control-r>", lambda e: do_scan())
@@ -2911,7 +3003,7 @@ class HardwareGauntletGUI:
             import socket
             hname = socket.gethostname()
             u = platform.uname()
-            lbl_subtitle.config(text=f"Host: {hname} • OS: {u.system} {u.release()} ({u.machine()}) • Ready to audit")
+            lbl_subtitle.config(text=f"Host: {hname} • OS: {u.system} {u.release} ({u.machine}) • Ready to audit")
 
             vm = psutil.virtual_memory()
             lbl_tmem_val.config(text=f"{vm.used / (1024**3):.1f} / {vm.total / (1024**3):.1f} GB")
@@ -2922,7 +3014,7 @@ class HardwareGauntletGUI:
 
             root_drive = os.path.splitdrive(os.path.abspath("."))[0] or "/"
             du = psutil.disk_usage(root_drive)
-            free_pct = max(1, int(round((du.free / max(1, du.total)) * 100)))
+            free_pct = max(0, int(round((du.free / max(1, du.total)) * 100)))
             lbl_tssd_val.config(text=f"AWAITING SCAN ({free_pct}% FREE)")
 
             # Check for fan sensor availability
@@ -2956,6 +3048,7 @@ class HardwareGauntletGUI:
 
 def launch_gui(prefer_engine: str = "auto") -> None:
     """Convenience launcher for HardwareGauntletGUI."""
+    _hide_standalone_console_if_double_clicked()
     enable_high_dpi_awareness()
     gui = HardwareGauntletGUI()
     gui.run(prefer_engine=prefer_engine)

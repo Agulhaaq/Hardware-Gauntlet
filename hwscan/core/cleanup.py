@@ -373,7 +373,7 @@ def clean_cpu(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
                 # Attempt to reap zombie child if applicable
                 try:
                     if hasattr(os, "waitpid"):
-                        os.waitpid(p.pid, os.WNOHANG)
+                        os.waitpid(p.pid, getattr(os, "WNOHANG", 1))
                     p.terminate()
                     zombies_reaped += 1
                 except Exception:

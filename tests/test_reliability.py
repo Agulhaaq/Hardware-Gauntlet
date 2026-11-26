@@ -3,10 +3,9 @@
 import os
 import sys
 import time
-import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
-from hwscan.core.crash_reporter import write_crash_dump, get_crash_log_dir, setup_global_exception_hooks
+from hwscan.core.crash_reporter import write_crash_dump, get_crash_log_dir
 from hwscan.core.stress_test import StressTestEngine
 
 
@@ -15,7 +14,7 @@ def test_crash_reporter_writes_dump(tmp_path, monkeypatch):
     
     try:
         raise ValueError("Simulated catastrophic crash")
-    except ValueError as ex:
+    except ValueError:
         exc_type, exc_val, exc_tb = sys.exc_info()
         log_file = write_crash_dump(exc_type, exc_val, exc_tb, thread_name="TestWorker")
         
@@ -71,7 +70,7 @@ def test_crash_reporter_bounded_rotation(tmp_path, monkeypatch):
 
     try:
         raise RuntimeError("New crash to trigger rotation")
-    except RuntimeError as ex:
+    except RuntimeError:
         exc_type, exc_val, exc_tb = sys.exc_info()
         write_crash_dump(exc_type, exc_val, exc_tb)
 
@@ -101,4 +100,6 @@ def test_sensor_logger_double_start_safety(tmp_path):
     assert rec.is_recording
     res = rec.stop()
     assert not rec.is_recording
+    assert isinstance(res, dict)
+    assert "samples" in res
     assert os.path.exists(csv_file)

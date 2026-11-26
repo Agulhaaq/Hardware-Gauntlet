@@ -1,11 +1,9 @@
 """Unit and integration tests for cross-platform system cleanup & optimization engine."""
 
 import os
-import sys
 import tempfile
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
-import pytest
 
 from hwscan.core.cleanup import (
     clean_storage,

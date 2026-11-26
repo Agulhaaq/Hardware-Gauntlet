@@ -1,13 +1,10 @@
 """Phase 3 Functional Testing: Complete Verification of Every Control in Hardware Gauntlet."""
 
 import os
-import sys
-import tempfile
 import tkinter as tk
-from unittest.mock import patch, MagicMock
 import pytest
 
-from hwscan.gui import HardwareGauntletGUI, PillButton, BentoSparklineCanvas
+from hwscan.gui import HardwareGauntletGUI, PillButton
 from hwscan.core.models import (
     HardwareReport, SystemInfo, CPUInfo, MemoryInfo, GPUInfo,
     StorageInfo, BatteryInfo, NetworkInfo, MotherboardInfo, SecurityInfo,
@@ -118,7 +115,6 @@ def test_findings_table_sorting_and_empty_full_states(tk_session_root):
         assert len(items) == 3
 
         # Test sorting function
-        from hwscan.gui import HardwareGauntletGUI
         # Sort by level
         sev_rank = {"CRITICAL": 3, "WARNING": 2, "ATTENTION": 1, "HEALTHY": 0}
         sorted_items = sorted(tree.get_children(), key=lambda k: sev_rank.get(tree.set(k, "level"), -1), reverse=True)

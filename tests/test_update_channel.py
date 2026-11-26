@@ -5,15 +5,12 @@ import sys
 import json
 import zipfile
 import hashlib
-import tempfile
-import pytest
 
 from hwscan.core.update_channel import (
     CHANNELS,
     DEFAULT_CHANNEL,
     get_current_channel,
     set_current_channel,
-    get_patch_directory,
     create_patch_bundle,
     verify_checksum,
     apply_patch_bundle,
@@ -156,7 +153,7 @@ def test_zip_slip_rejection(tmp_path):
 
 
 def test_insecure_update_scheme_rejection():
-    from hwscan.core.update_channel import check_for_updates, download_and_apply_patch, ChannelManifest
+    from hwscan.core.update_channel import check_for_updates, download_and_apply_patch
     # 1. Reject http://
     success, manifest, msg = check_for_updates(custom_manifest_url="http://insecure.example.com/manifest.json")
     assert not success

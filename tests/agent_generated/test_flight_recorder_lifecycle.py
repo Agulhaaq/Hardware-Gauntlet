@@ -11,7 +11,6 @@ import os
 import csv
 import time
 import tempfile
-import pytest
 from hwscan.core.sensor_logger import SensorFlightRecorder
 from hwscan.core.governance import set_runtime_override, clear_runtime_overrides
 

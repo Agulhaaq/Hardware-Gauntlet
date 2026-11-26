@@ -8,7 +8,7 @@ version = "1.0.0"
 authors = [
   { name="Hardware Gauntlet Contributors" },
 ]
-description = "Universal Cross-Platform Hardware Scanner & Diagnostic Suite for Windows, macOS, and Linux"
+description = "Universal Cross-Platform Hardware Scanner & Diagnostic Suite for Windows and Linux"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"

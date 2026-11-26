@@ -76,7 +76,7 @@ class DiagnosticBundleReporter:
         for idx, d in enumerate(report.storage.physical_disks, 1):
             wear_str = f" | Wear: {d.wear_percent}%" if d.wear_percent is not None else ""
             lines.append(f"  Disk #{idx}   : {d.model} ({d.media_type} - {d.size_formatted} - {d.smart_status}{wear_str})")
-        for idx, p in enumerate(report.storage.partitions, 1):
+        for _idx, p in enumerate(report.storage.partitions, 1):
             lines.append(f"    Mount {p.mountpoint}: {p.fstype} | {p.used_formatted} / {p.total_formatted} ({p.percent}%)")
 
         lines.extend([

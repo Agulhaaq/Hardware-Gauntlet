@@ -84,6 +84,77 @@ class TestScanners(unittest.TestCase):
         self.assertIsInstance(info.usb_devices, list)
         self.assertIsInstance(info.audio_devices, list)
 
+    def test_linux_dmidecode_parses_size_and_sodimm(self):
+        from hwscan.core.models import MemoryInfo
+        sample = """# dmidecode 3.4
+Handle 0x0010, DMI type 17, 92 bytes
+Memory Device
+\tTotal Width: 64 bits
+\tData Width: 64 bits
+\tSize: 16 GB
+\tForm Factor: SODIMM
+\tLocator: DIMM 0
+\tType: DDR5
+\tSpeed: 5600 MT/s
+\tManufacturer: Samsung
+\tPart Number: M425R2GA3BB0-CQK
+"""
+        scanner = MemoryScanner()
+        info = MemoryInfo()
+        scanner._parse_dmidecode(sample, info)
+        self.assertEqual(len(info.modules), 1)
+        mod = info.modules[0]
+        self.assertEqual(mod.capacity_bytes, 16 * 1024 ** 3)
+        self.assertEqual(mod.form_factor, "SODIMM (Laptop)")
+        self.assertEqual(mod.speed_mhz, 5600)
+
+    def test_linux_battery_wear_parsing(self):
+        import os
+        import tempfile
+        from unittest.mock import patch
+        from hwscan.core.models import BatteryInfo
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bat0 = os.path.join(tmpdir, "BAT0")
+            os.makedirs(bat0)
+            with open(os.path.join(bat0, "cycle_count"), "w") as f:
+                f.write("142")
+            with open(os.path.join(bat0, "energy_full"), "w") as f:
+                f.write("45000000")
+            with open(os.path.join(bat0, "energy_full_design"), "w") as f:
+                f.write("50000000")
+
+            orig_exists = os.path.exists
+            orig_listdir = os.listdir
+
+            def mock_exists(p):
+                if p == "/sys/class/power_supply":
+                    return True
+                return orig_exists(p)
+
+            def mock_listdir(p):
+                if p == "/sys/class/power_supply":
+                    return ["BAT0"]
+                return orig_listdir(p)
+
+            orig_join = os.path.join
+
+            def mock_join(a, *p):
+                if a == "/sys/class/power_supply":
+                    return orig_join(tmpdir, *p)
+                return orig_join(a, *p)
+
+            scanner = BatteryScanner()
+            info = BatteryInfo(has_battery=True)
+            with patch("os.path.exists", side_effect=mock_exists), \
+                 patch("os.listdir", side_effect=mock_listdir), \
+                 patch("os.path.join", side_effect=mock_join):
+                scanner._scan_linux_battery(info)
+
+            self.assertEqual(info.cycle_count, 142)
+            self.assertIn("Healthy", info.health_status)
+            self.assertIn("90%", info.health_status)
+
 
 if __name__ == "__main__":
     unittest.main()

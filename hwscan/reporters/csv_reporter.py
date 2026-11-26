@@ -7,7 +7,7 @@ IT asset management, and automated fleet inventory tracking.
 import os
 import csv
 import io
-from typing import List, Tuple
+from typing import ClassVar, List, Tuple
 from hwscan.core.models import HardwareReport
 from hwscan.core.utils import format_bytes
 
@@ -15,7 +15,7 @@ from hwscan.core.utils import format_bytes
 class CSVReporter:
     """Exports HardwareReport as flattened CSV records."""
 
-    HEADERS = ["Category", "Subsystem", "Property", "Value", "Unit_or_Details"]
+    HEADERS: ClassVar[List[str]] = ["Category", "Subsystem", "Property", "Value", "Unit_or_Details"]
 
     def to_rows(self, report: HardwareReport) -> List[Tuple[str, str, str, str, str]]:
         rows: List[Tuple[str, str, str, str, str]] = []

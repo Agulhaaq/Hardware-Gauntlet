@@ -1,13 +1,11 @@
 """Tests for Phase 2: Data Integrity & Empty-State Accuracy in Hardware Gauntlet."""
 
-import os
 import tkinter as tk
-import pytest
-from hwscan.gui import HardwareGauntletGUI, BentoSparklineCanvas
+from hwscan.gui import BentoSparklineCanvas
 from hwscan.core.models import (
     HardwareReport, SystemInfo, CPUInfo, MemoryInfo, GPUInfo,
     StorageInfo, BatteryInfo, NetworkInfo, MotherboardInfo, SecurityInfo,
-    PeripheralInfo, HealthWarning
+    PeripheralInfo
 )
 from hwscan.core.hardware_health import audit_thermal_health
 

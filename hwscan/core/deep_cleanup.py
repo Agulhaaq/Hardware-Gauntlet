@@ -308,10 +308,22 @@ def clean_developer_caches(log_fn: Optional[Callable[[str], None]] = None, dry_r
     log("Checking Python Pip package cache...")
     if not dry_run:
         try:
-            res = subprocess.run([sys.executable, "-m", "pip", "cache", "purge"], capture_output=True, text=True, timeout=15)
-            if "Files removed:" in res.stdout:
-                tools_cleaned.append("pip")
-                log("✓ Pip package wheel cache purged.")
+            if getattr(sys, "frozen", False):
+                pip_bin = shutil.which("pip3") or shutil.which("pip")
+                pip_cmd = [pip_bin, "cache", "purge"] if pip_bin else None
+            else:
+                pip_cmd = [sys.executable, "-m", "pip", "cache", "purge"]
+            if pip_cmd:
+                res = subprocess.run(
+                    pip_cmd,
+                    capture_output=True,
+                    text=True,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    timeout=15,
+                )
+                if "Files removed:" in res.stdout:
+                    tools_cleaned.append("pip")
+                    log("✓ Pip package wheel cache purged.")
         except Exception:
             pass
     else:
@@ -396,7 +408,7 @@ def clean_developer_caches(log_fn: Optional[Callable[[str], None]] = None, dry_r
         xcode_dd = os.path.expanduser("~/Library/Developer/Xcode/DerivedData")
         if os.path.exists(xcode_dd):
             log("Purging Xcode DerivedData build artifacts...")
-            bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(xcode_dd)
+            bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(xcode_dd, dry_run=dry_run)
             total_bytes += bytes_freed
             tools_cleaned.append("xcode")
 

@@ -6,7 +6,6 @@ while allowing in-memory preference mutations and lookups.
 
 import os
 import tempfile
-import pytest
 from hwscan.core.user_settings import (
     set_ephemeral_mode,
     is_ephemeral_mode,
@@ -14,7 +13,6 @@ from hwscan.core.user_settings import (
     set_setting,
     save_all_settings,
     get_all_settings,
-    DEFAULT_SETTINGS,
 )
 
 

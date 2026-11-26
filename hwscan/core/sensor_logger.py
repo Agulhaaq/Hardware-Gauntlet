@@ -4,11 +4,12 @@ Records time-series hardware telemetry (CPU frequency, CPU load, memory utilizat
 disk I/O rates, and package temperatures) into an append-only CSV log.
 """
 
-import os
 import csv
-import time
+import os
 import threading
-from typing import Optional, Dict, Any
+import time
+from contextlib import ExitStack
+from typing import Any, ClassVar, Dict, List, Optional
 
 try:
     import psutil
@@ -19,7 +20,7 @@ except ImportError:
 class SensorFlightRecorder:
     """Records real-time hardware telemetry samples to a CSV file."""
 
-    CSV_HEADERS = [
+    CSV_HEADERS: ClassVar[List[str]] = [
         "timestamp_iso",
         "elapsed_seconds",
         "cpu_percent",
@@ -86,26 +87,30 @@ class SensorFlightRecorder:
             self._thread.start()
 
     def _record_loop(self, interval: float) -> None:
+        def _fallback_kill_check(config_path: Optional[str] = None) -> bool:
+            return False
+
         try:
             from hwscan.core.governance import is_kill_switch_active
+            kill_check = is_kill_switch_active
         except Exception:
-            is_kill_switch_active = lambda: False
+            kill_check = _fallback_kill_check
         prev_disk = psutil.disk_io_counters() if psutil else None
         prev_time = time.time()
 
-        f = None
-        writer = None
-        if self._filepath:
-            try:
-                f = open(self._filepath, "a", newline="", encoding="utf-8")
-                writer = csv.writer(f)
-            except Exception:
-                f = None
-                writer = None
+        with ExitStack() as stack:
+            f = None
+            writer = None
+            if self._filepath:
+                try:
+                    f = stack.enter_context(open(self._filepath, "a", newline="", encoding="utf-8"))
+                    writer = csv.writer(f)
+                except Exception:
+                    f = None
+                    writer = None
 
-        try:
             while not self._stop_event.is_set():
-                if is_kill_switch_active():
+                if kill_check():
                     break
                 now = time.time()
                 elapsed = round(now - self._start_time, 2)
@@ -165,12 +170,6 @@ class SensorFlightRecorder:
                     pass
 
                 self._stop_event.wait(interval)
-        finally:
-            if f:
-                try:
-                    f.close()
-                except Exception:
-                    pass
 
     def stop(self) -> Dict[str, Any]:
         """Stop background flight recording and return summary statistics."""

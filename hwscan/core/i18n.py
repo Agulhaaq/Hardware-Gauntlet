@@ -16,7 +16,6 @@ def get_locales_dir() -> str:
 
 def load_locale(lang: str) -> Dict[str, str]:
     """Load translation dictionary for specified language code."""
-    global _TRANSLATIONS
     if lang in _TRANSLATIONS:
         return _TRANSLATIONS[lang]
 

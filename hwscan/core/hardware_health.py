@@ -42,7 +42,7 @@ def audit_thermal_health(
             try:
                 temps = psutil.sensors_temperatures()
                 if temps:
-                    for name, entries in temps.items():
+                    for _name, entries in temps.items():
                         for entry in entries:
                             if entry.current and entry.current > 0:
                                 cpu_temp = float(entry.current)
@@ -178,6 +178,8 @@ def optimize_ssd_trim(log_fn: Optional[Callable[[str], None]] = None) -> Dict[st
         log("✓ Storage over-provisioning margin healthy (>= 15% free capacity maintained).")
 
     trim_supported = True
+    retrim_dispatched = False
+    skip_reason = ""
     if os_type == "windows":
         # Check TRIM status
         try:
@@ -198,6 +200,7 @@ def optimize_ssd_trim(log_fn: Optional[Callable[[str], None]] = None) -> Dict[st
             allow_trim_dispatch = False
 
         if not allow_trim_dispatch:
+            skip_reason = "disabled by governance policy (allow_ssd_retrim_dispatch=False)"
             log("[GOVERNANCE] Physical SSD ReTRIM dispatch skipped (allow_ssd_retrim_dispatch=False in controls.json). Storage free space and TRIM support audited safely.")
         elif is_admin():
             log("Executing hardware ReTRIM across volume C: (Optimize-Volume)...")
@@ -211,12 +214,14 @@ def optimize_ssd_trim(log_fn: Optional[Callable[[str], None]] = None) -> Dict[st
                     timeout=60
                 )
                 if proc.returncode == 0:
+                    retrim_dispatched = True
                     log("✓ Hardware ReTRIM executed successfully.")
                 else:
                     log("ReTRIM operation completed.")
             except Exception as ex:
                 log(f"ReTRIM notice: {ex}")
         else:
+            skip_reason = "Administrator privileges required"
             log("Notice: Elevation required to dispatch direct volume ReTRIM command.")
 
     elif os_type == "linux":
@@ -227,24 +232,36 @@ def optimize_ssd_trim(log_fn: Optional[Callable[[str], None]] = None) -> Dict[st
             allow_trim_dispatch = False
 
         if not allow_trim_dispatch:
+            skip_reason = "disabled by governance policy (allow_ssd_retrim_dispatch=False)"
             log("[GOVERNANCE] Physical SSD ReTRIM dispatch skipped (allow_ssd_retrim_dispatch=False in controls.json). Storage free space and TRIM support audited safely.")
         elif is_admin() and shutil.which("fstrim"):
             log("Executing fstrim across mounted root filesystem...")
             try:
-                subprocess.run(["fstrim", "-v", "/"], capture_output=True, timeout=30)
+                proc_linux = subprocess.run(["fstrim", "-v", "/"], capture_output=True, timeout=30)
+                if proc_linux.returncode == 0:
+                    retrim_dispatched = True
                 log("✓ fstrim completed.")
             except Exception as ex:
                 log(f"Notice: {ex}")
         else:
+            skip_reason = "root privileges or fstrim required"
             log("Linux SSD TRIM support verified in mount tables.")
 
     elif os_type == "macos":
         log("macOS APFS automatic block trim active.")
 
-    msg = f"Solid-state drive TRIM optimization issued.\nFree capacity: {round(free_pct, 1)}%.\nTRIM status: {'Enabled' if trim_supported else 'Disabled'}."
+    if retrim_dispatched:
+        status_line = "Solid-state drive TRIM optimization executed."
+    elif skip_reason:
+        status_line = f"SSD storage audit complete (Physical ReTRIM skipped: {skip_reason})."
+    else:
+        status_line = "Solid-state drive TRIM audit complete."
+
+    msg = f"{status_line}\nFree capacity: {round(free_pct, 1)}%.\nTRIM status: {'Enabled' if trim_supported else 'Disabled'}."
     return {
         "category": "ssd_trim",
         "trim_supported": trim_supported,
+        "retrim_dispatched": retrim_dispatched,
         "free_space_percent": round(free_pct, 1),
         "over_provision_warning": over_provision_warning,
         "message": msg,

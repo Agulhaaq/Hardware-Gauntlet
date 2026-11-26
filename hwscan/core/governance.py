@@ -24,7 +24,7 @@ from typing import Dict, Any, Optional, Tuple, Callable, List
 
 # Active kill switch event for immediate runtime halting across threads
 _KILL_SWITCH_ACTIVE = threading.Event()
-_REGISTERED_KILL_CALLBACKS: List[Callable[[], None]] = []
+_REGISTERED_KILL_CALLBACKS: List[Callable[[], Any]] = []
 _CALLBACKS_LOCK = threading.Lock()
 _RUNTIME_OVERRIDES: Dict[str, bool] = {}
 
@@ -130,14 +130,14 @@ def _log_audit_event(action: str, details: Dict[str, Any], source: str = "manual
         pass
 
 
-def register_killable_worker(callback: Callable[[], None]) -> None:
+def register_killable_worker(callback: Callable[[], Any]) -> None:
     """Register a stop callback invoked immediately when master kill switch is activated."""
     with _CALLBACKS_LOCK:
         if callback not in _REGISTERED_KILL_CALLBACKS:
             _REGISTERED_KILL_CALLBACKS.append(callback)
 
 
-def unregister_killable_worker(callback: Callable[[], None]) -> None:
+def unregister_killable_worker(callback: Callable[[], Any]) -> None:
     """Unregister a stop callback when worker exits normally."""
     with _CALLBACKS_LOCK:
         if callback in _REGISTERED_KILL_CALLBACKS:

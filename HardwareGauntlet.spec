@@ -1,4 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
+from PyInstaller.utils.hooks import collect_submodules
+
+hiddenimports = ['rich', 'psutil', 'hwscan', 'PIL', 'PIL.Image', 'PIL.ImageDraw', 'PIL.ImageTk', 'tkinter', 'tkinter.ttk']
+hiddenimports += collect_submodules('hwscan')
 
 
 a = Analysis(
@@ -6,7 +10,7 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=[('assets', 'assets')],
-    hiddenimports=['rich', 'psutil', 'hwscan', 'PIL'],
+    hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

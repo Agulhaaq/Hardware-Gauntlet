@@ -207,6 +207,23 @@ class CPUScanner(BaseScanner):
         except Exception:
             pass
 
+        if info.temperature_c is None and os.path.isdir("/sys/class/thermal"):
+            try:
+                for entry in sorted(os.listdir("/sys/class/thermal")):
+                    if not entry.startswith("thermal_zone"):
+                        continue
+                    temp_path = os.path.join("/sys/class/thermal", entry, "temp")
+                    if os.path.isfile(temp_path):
+                        with open(temp_path, "r", encoding="utf-8", errors="replace") as tf:
+                            raw_t = tf.read().strip()
+                        if raw_t.isdigit():
+                            c = int(raw_t) / 1000.0
+                            if 10.0 < c < 120.0:
+                                info.temperature_c = round(c, 1)
+                                break
+            except Exception:
+                pass
+
     def _scan_macos(self, info: CPUInfo) -> None:
         brand = run_command(["sysctl", "-n", "machdep.cpu.brand_string"])
         if brand:

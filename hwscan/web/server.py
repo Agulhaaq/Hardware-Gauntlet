@@ -425,9 +425,10 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
         
         # Safe CORS: only allow matching loopback origins
         origin = self.headers.get("Origin", "")
+        server_port = getattr(self.server, "server_port", 8080)
         allowed = (
-            f"http://127.0.0.1:{self.server.server_port}",
-            f"http://localhost:{self.server.server_port}"
+            f"http://127.0.0.1:{server_port}",
+            f"http://localhost:{server_port}",
         )
         if origin in allowed:
             self.send_header("Access-Control-Allow-Origin", origin)

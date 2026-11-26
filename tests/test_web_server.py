@@ -9,7 +9,7 @@ import json
 import secrets
 import pytest
 
-from hwscan.web.server import HardwareServerHandler, start_server
+from hwscan.web.server import HardwareServerHandler
 from http.server import HTTPServer
 
 TEST_TOKEN = secrets.token_hex(16)

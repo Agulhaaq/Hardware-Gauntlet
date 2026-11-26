@@ -1,7 +1,7 @@
 """Hardware Gauntlet - Startup Hygiene, Background Services & Latency Tests."""
 
 import unittest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
 from hwscan.core.startup_service_tuner import (
     audit_startup_applications,

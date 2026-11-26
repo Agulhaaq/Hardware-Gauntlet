@@ -1,8 +1,7 @@
 """Unit and integration tests for Phase 2: Hardware Health, Thermal Diagnostics & SSD Hygiene."""
 
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
-import pytest
 
 from hwscan.core.hardware_health import (
     audit_thermal_health,

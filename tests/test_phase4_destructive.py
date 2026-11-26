@@ -12,13 +12,12 @@ import os
 import sys
 import tempfile
 import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
 from hwscan.core.cleanup import clean_ram, clean_storage, run_full_system_cleanup, _safe_remove_dir_contents
 from hwscan.core.hardware_health import optimize_ssd_trim
 from hwscan.core.deep_cleanup import (
     clean_component_store,
-    clean_driver_and_kernel_store,
     optimize_system_storage_overhead,
     clean_developer_caches,
     run_deep_system_optimization,
@@ -54,6 +53,8 @@ def test_optimize_ssd_trim_governance_and_elevation():
     set_runtime_override("allow_ssd_retrim_dispatch", False)
     res = optimize_ssd_trim(log_fn=logs.append)
     assert res["success"] is True
+    assert res["retrim_dispatched"] is False
+    assert "skipped" in res["message"].lower()
     assert any("GOVERNANCE" in m for m in logs)
 
     # Test 2: governance allows, but non-admin
@@ -62,7 +63,26 @@ def test_optimize_ssd_trim_governance_and_elevation():
     with patch("hwscan.core.hardware_health.is_admin", return_value=False):
         res = optimize_ssd_trim(log_fn=logs.append)
         assert res["success"] is True
+        assert res["retrim_dispatched"] is False
+        assert "skipped" in res["message"].lower()
         assert any("Elevation required" in m for m in logs)
+
+
+def test_clean_developer_caches_does_not_spawn_frozen_exe():
+    """Verify clean_developer_caches never invokes [sys.executable, '-m', 'pip'] when running frozen."""
+    called_cmds = []
+
+    def fake_run(cmd, **kwargs):
+        called_cmds.append(cmd)
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    with patch.object(sys, "frozen", True, create=True), \
+         patch("hwscan.core.deep_cleanup.subprocess.run", side_effect=fake_run), \
+         patch("hwscan.core.deep_cleanup.shutil.which", return_value=None), \
+         patch("os.path.exists", return_value=False):
+        res = clean_developer_caches(dry_run=False)
+        assert res["success"] is True
+        assert all(sys.executable not in cmd for cmd in called_cmds)
 
 
 def test_safe_remove_dir_contents_dry_run_and_locked_files():

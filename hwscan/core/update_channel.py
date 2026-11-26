@@ -161,7 +161,7 @@ def init_patch_loader(override_dir: Optional[str] = None) -> bool:
     if os.path.isdir(patch_dir):
         # Verify that the directory contains Python modules
         has_py = False
-        for root, _, files in os.walk(patch_dir):
+        for _root, _, files in os.walk(patch_dir):
             if any(f.endswith(".py") for f in files):
                 has_py = True
                 break

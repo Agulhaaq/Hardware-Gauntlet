@@ -18,7 +18,6 @@ import tempfile
 import urllib.request
 import urllib.error
 import pytest
-from http.server import HTTPServer
 
 from hwscan.web.server import HardwareServerHandler, ThreadedHTTPServer, _RATE_LIMITS, RATE_LIMIT_MAX
 from hwscan.core.system_info import HardwareScannerEngine
@@ -39,13 +38,13 @@ from hwscan.core.update_channel import (
     get_current_channel, set_current_channel
 )
 from hwscan.core.user_settings import (
-    get_setting, set_setting, get_all_settings, save_all_settings,
-    set_ephemeral_mode, is_ephemeral_mode, DEFAULT_SETTINGS
+    get_setting, set_setting, save_all_settings,
+    set_ephemeral_mode, is_ephemeral_mode
 )
 from hwscan.core.stress_test import StressTestEngine
 from hwscan.core.sensor_logger import SensorFlightRecorder
 from hwscan.core.crash_reporter import write_crash_dump, get_crash_log_dir
-from hwscan.core.anonymizer import anonymize_report, scrub_pii_text, mask_ip, mask_mac
+from hwscan.core.anonymizer import scrub_pii_text, mask_ip, mask_mac
 from hwscan.core.privacy import purge_local_data
 
 
@@ -387,7 +386,7 @@ def test_regression_crash_reporter_caps_disk_usage_to_25_logs(tmp_path, monkeypa
 
     try:
         raise ValueError("Trigger crash pruning")
-    except ValueError as ex:
+    except ValueError:
         exc_type, exc_val, exc_tb = sys.exc_info()
         write_crash_dump(exc_type, exc_val, exc_tb)
 
@@ -691,7 +690,7 @@ def test_regression_http_head_method_suppresses_body(test_server):
 
 def test_regression_rate_limiter_stale_ip_eviction_and_lock():
     """Security / DoS: Rate limiter prunes stale IPs when capacity threshold is exceeded."""
-    from hwscan.web.server import _RATE_LIMITS, _RATE_LIMIT_LOCK, RATE_LIMIT_MAX_TRACKED_IPS
+    from hwscan.web.server import _RATE_LIMITS, _RATE_LIMIT_LOCK
     
     # Simulate high volume of distinct client IPs
     with _RATE_LIMIT_LOCK:

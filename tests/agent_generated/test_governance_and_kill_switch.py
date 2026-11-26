@@ -11,12 +11,10 @@ Verifies:
 
 import os
 import sys
-import json
 import time
 import tempfile
 import threading
 import subprocess
-import pytest
 
 from hwscan.core.governance import (
     load_controls,
@@ -25,10 +23,7 @@ from hwscan.core.governance import (
     resume_from_kill_switch,
     is_kill_switch_active,
     is_feature_allowed,
-    get_governance_status,
-    format_status_table,
     register_killable_worker,
-    DEFAULT_CONTROLS,
     FAILSAFE_CONTROLS,
 )
 

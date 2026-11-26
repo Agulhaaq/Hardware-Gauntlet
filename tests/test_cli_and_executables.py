@@ -4,7 +4,6 @@ import json
 import os
 import sys
 import subprocess
-import pytest
 
 
 def test_cli_version_flag():

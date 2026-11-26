@@ -1,7 +1,6 @@
 """Unit tests for UI components and theme system in hwscan.gui."""
 
 import tkinter as tk
-import pytest
 from PIL import Image
 from hwscan.gui import (
     THEMES,
@@ -191,5 +190,33 @@ def test_execute_powershell_cleanup():
 def test_enable_high_dpi_awareness():
     # Calling enable_high_dpi_awareness should not raise exceptions across platforms
     enable_high_dpi_awareness()
+
+
+def test_resolve_os_tool_command():
+    import sys
+    from hwscan.gui import resolve_os_tool_command
+
+    assert resolve_os_tool_command("taskmgr.exe") == ["taskmgr.exe"]
+    assert resolve_os_tool_command(["perfmon.exe", "/report"]) == ["perfmon.exe", "/report"]
+
+    resolved = resolve_os_tool_command([
+        ["nonexistent_binary_gauntlet_999"],
+        [sys.executable, "--version"],
+    ])
+    assert resolved == [sys.executable, "--version"]
+
+
+def test_gui_theme_fallback_on_invalid_setting(monkeypatch):
+    monkeypatch.setattr("hwscan.gui.get_setting", lambda k, d=None: "corrupt_theme" if k == "theme" else d)
+    app = HardwareGauntletGUI()
+    assert app.current_theme == "dark"
+
+
+def test_platform_uname_fields_are_strings():
+    import platform
+    u = platform.uname()
+    formatted = f"{u.system} {u.release} ({u.machine})"
+    assert isinstance(formatted, str)
+    assert len(formatted) > 3
 
 

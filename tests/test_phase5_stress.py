@@ -10,11 +10,10 @@ Tests:
 """
 
 import os
-import sys
 import time
 import tempfile
 import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
 from hwscan.core.stress_test import StressTestEngine
 from hwscan.core.governance import set_runtime_override, clear_runtime_overrides

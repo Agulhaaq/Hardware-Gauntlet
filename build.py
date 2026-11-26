@@ -1,10 +1,11 @@
 """Build script to compile standalone native executables using PyInstaller."""
 
+import importlib.util
 import os
-import sys
-import shutil
 import platform
+import shutil
 import subprocess
+import sys
 
 if sys.platform == "win32":
     try:
@@ -24,8 +25,6 @@ def build():
 
     if current_os == "windows":
         bin_name = "HardwareGauntlet.exe"
-    elif current_os == "darwin":
-        bin_name = "hwscan-macos-universal"
     else:
         bin_name = f"hwscan-linux-{machine}"
 
@@ -33,9 +32,7 @@ def build():
     print(f"[*] Output Executable Name: {bin_name}")
 
     # Verify PyInstaller is installed
-    try:
-        import PyInstaller
-    except ImportError:
+    if importlib.util.find_spec("PyInstaller") is None:
         print("[!] PyInstaller is not installed. Installing via pip...")
         subprocess.check_call([sys.executable, "-m", "pip", "install", "pyinstaller"])
 
@@ -45,10 +42,16 @@ def build():
         "--clean",
         "--onefile",
         "--name", os.path.splitext(bin_name)[0],
+        "--collect-submodules", "hwscan",
         "--hidden-import", "rich",
         "--hidden-import", "psutil",
         "--hidden-import", "hwscan",
         "--hidden-import", "PIL",
+        "--hidden-import", "PIL.Image",
+        "--hidden-import", "PIL.ImageDraw",
+        "--hidden-import", "PIL.ImageTk",
+        "--hidden-import", "tkinter",
+        "--hidden-import", "tkinter.ttk",
     ]
 
     if os.path.exists("assets"):
@@ -85,15 +88,17 @@ def build():
                 except Exception:
                     pass
     elif current_os.startswith("linux"):
+        root_linux = os.path.join(os.getcwd(), "hwscan-linux-x64")
         alias_linux = os.path.join(dist_dir, "hwscan-linux-x64")
-        if target_file != alias_linux:
-            try:
-                shutil.copy2(target_file, alias_linux)
-            except Exception:
-                pass
+        for dest in (root_linux, alias_linux):
+            if target_file != dest:
+                try:
+                    shutil.copy2(target_file, dest)
+                except Exception:
+                    pass
 
     print("=" * 60)
-    print(f"[✓] BUILD SUCCESSFUL! Compiled binary saved at:")
+    print("[✓] BUILD SUCCESSFUL! Compiled binary saved at:")
     print(f"    {target_file}")
     print("=" * 60)
 

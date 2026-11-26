@@ -14,7 +14,6 @@ import socket
 import threading
 import urllib.request
 import urllib.error
-import json
 import secrets
 import pytest
 from http.server import HTTPServer

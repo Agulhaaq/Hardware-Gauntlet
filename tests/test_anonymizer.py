@@ -7,7 +7,6 @@ from hwscan.reporters.json_reporter import JSONReporter
 from hwscan.reporters.html_reporter import HTMLReporter
 from hwscan.reporters.markdown import MarkdownReporter
 from hwscan.reporters.csv_reporter import CSVReporter
-from hwscan.reporters.bundle import DiagnosticBundleReporter
 
 
 def test_mask_ip():

@@ -1,7 +1,6 @@
 """Unit tests for StressTestEngine in hwscan.core.stress_test."""
 
 import time
-import pytest
 from hwscan.core.stress_test import StressTestEngine
 
 

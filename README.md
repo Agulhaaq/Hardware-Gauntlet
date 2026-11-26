@@ -1,13 +1,13 @@
 # ⚡ Hardware Gauntlet
 
-> **Universal Cross-Platform Hardware Scanner & Diagnostic Suite for Windows, macOS, and Linux.**
+> **Universal Cross-Platform Hardware Scanner & Diagnostic Suite for Windows and Linux (Laptops & Desktops).**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Python 3.8+](https://img.shields.io/badge/python-3.8+-brightgreen.svg)](https://www.python.org/)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)]()
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-brightgreen.svg)](https://www.python.org/)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey.svg)]()
 [![Build & Release](https://github.com/Agulhaaq/Hardware-Gauntlet/actions/workflows/build-and-release.yml/badge.svg)](https://github.com/Agulhaaq/Hardware-Gauntlet/actions)
 
-Hardware Gauntlet is a high-performance system hardware audit and diagnostic suite that runs as an **instant, dedicated single-instance desktop application** across Windows, macOS, and Linux without external web servers or localhost dependencies.
+Hardware Gauntlet is a high-performance system hardware audit and diagnostic suite that runs as an **instant, dedicated single-instance desktop application** across Windows and Linux computers and laptops without external web servers or installation wizards.
 
 ---
 
@@ -15,12 +15,12 @@ Hardware Gauntlet is a high-performance system hardware audit and diagnostic sui
 
 Hardware Gauntlet is engineered strictly for **single-instance standalone execution**:
 - **Strict Single-Instance Guard**: Only **1 instance** of Hardware Gauntlet is allowed to run at a time. If an attempt is made to launch another instance, the active window is automatically restored from minimized state and brought directly to the foreground.
-- **Zero Installation Required**: Pure in-memory standalone operation. Leaves zero temporary files, requires no registry entries, and modifies no operating system directories.
+- **Zero Installation Required**: Pure in-memory standalone operation. Leaves zero temporary residue, requires no registry entries, and modifies no operating system directories.
 - **100% Offline & Private**: Zero background network requests, zero telemetry, and pure local diagnostic performance.
 
-| Mode | Windows | Linux / macOS | What Happens |
+| Mode | Windows | Linux | What Happens |
 | :--- | :--- | :--- | :--- |
-| **🚀 Standalone Portable GUI** | Double-click `HardwareGauntlet.exe`<br>or `Run-Portable.bat` | `./run-portable.sh` | Opens the standalone desktop UI. If already running, focuses the existing instance. |
+| **🚀 Standalone Portable GUI** | Double-click `HardwareGauntlet.exe`<br>or `Run-Portable.bat` | `./run_linux.sh` or `./run-portable.sh` | Opens the standalone desktop UI. If already running, focuses the existing instance. |
 | **🎛️ Terminal Launcher** | Double-click `Run-HardwareGauntlet.bat` | `./run-portable.sh` | Interactive prompt to launch the single GUI instance or run terminal CLI diagnostics. |
 
 ---
@@ -29,34 +29,18 @@ Hardware Gauntlet is engineered strictly for **single-instance standalone execut
 
 Hardware Gauntlet is 100% portable and requires zero installation:
 - **Zero Registry Bloat**: Does not register uninstaller entries or modify system registry hives.
-- **Self-Contained Executable**: Single standalone `.exe` with all dependencies, assets, and diagnostic engines bundled in-memory.
+- **Self-Contained Executable**: Single standalone `HardwareGauntlet.exe` with all dependencies, assets, and diagnostic engines bundled in-memory.
 - **Single-Instance Enforcement**: Re-launching `HardwareGauntlet.exe` automatically detects the active instance and brings it directly to the foreground.
 
 ---
 
-## 🚀 Instant 1-Command CLI Run Per Operating System
+## 🐍 Standard Python / Source Launch
 
-Run directly in your terminal without manual cloning or configuration:
+Run directly from source on any Windows or Linux desktop or laptop:
 
-### 🪟 Windows (PowerShell)
-```powershell
-irm https://raw.githubusercontent.com/Agulhaaq/Hardware-Gauntlet/main/distribution/install.ps1 | iex
-```
-
-### 🍎 macOS (Apple Silicon & Intel)
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Agulhaaq/Hardware-Gauntlet/main/distribution/install.sh | bash
-```
-
-### 🐧 Linux (Ubuntu, Debian, Fedora, Arch, RHEL)
-```bash
-curl -fsSL https://raw.githubusercontent.com/Agulhaaq/Hardware-Gauntlet/main/distribution/install.sh | bash
-```
-
-### 🐍 Standard Python / Pip
-```bash
-pip install hwscan
-hwscan
+pip install -e .
+python -m hwscan
 ```
 
 ---
@@ -203,28 +187,23 @@ Hardware-Gauntlet/
 │   │   └── csv_reporter.py   # Tabular CSV diagnostic exporter
 │   └── web/
 │       └── server.py         # HTTP server & Multi-OS download portal
-├── distribution/
-│   ├── install.ps1           # 1-liner portable Windows runner (zero install)
-│   ├── install.sh            # 1-liner portable Unix runner (zero install)
-│   └── download_page.html    # Standalone static download landing page
 ├── scripts/
 │   ├── build_branding_assets.py      # Multi-resolution brand asset generator
-│   ├── capture_current_ui.py         # Automated headless UI capture harness
+│   ├── manual_control.py             # Standalone manual governance & kill-switch CLI
 │   ├── push_update.py                # Hot-patch builder & update channel release script
-│   ├── verify_ui_stability.py        # 3-cycle automated live UI stability verification
-│   ├── verify_single_instance_3x.py  # 3-cycle single-instance mutex verification harness
-│   └── run_full_system_verification_3x.py # 3-cycle full-spectrum system verification runner
-├── tests/                            # 194 comprehensive automated pytest tests
+│   └── security_audit.py             # Secret & token scanner for CI
+├── tests/                            # Comprehensive automated pytest test suite
 ├── .github/workflows/
-│   ├── ci.yml                        # Multi-OS test & build verification
-│   └── build-and-release.yml         # Multi-OS CI/CD build matrix and GitHub Releases template
-├── controls.json              # Plain-text governance configuration & kill switch
-├── HardwareGauntlet.spec     # Windows PyInstaller UPX spec
-├── build.py                  # Standalone PyInstaller compiler script
-├── pyproject.toml            # PEP 518/621 build configuration
-├── setup.py                  # Setuptools configuration
-├── requirements.txt          # Core dependencies
-└── README.md                 # Documentation
+│   ├── ci.yml                        # Windows & Linux test & build verification
+│   └── build-and-release.yml         # Windows & Linux CI/CD build matrix and GitHub Releases
+├── controls.json                     # Plain-text governance configuration & kill switch
+├── HardwareGauntlet.exe              # Standalone Windows portable executable
+├── HardwareGauntlet.spec             # Windows PyInstaller UPX spec
+├── build.py                          # Standalone PyInstaller compiler script
+├── pyproject.toml                    # PEP 518/621 build configuration
+├── setup.py                          # Setuptools configuration
+├── requirements.txt                  # Core dependencies
+└── README.md                         # Documentation
 ```
 
 ---
@@ -237,21 +216,20 @@ To compile a single-file executable for your current OS:
 python build.py
 ```
 
-The compiled binary will be placed in the `dist/` directory:
-- **Windows**: `dist/hwscan-windows-x64.exe`
-- **macOS**: `dist/hwscan-macos-universal`
-- **Linux**: `dist/hwscan-linux-x64`
+The compiled binary targets:
+- **Windows**: `HardwareGauntlet.exe` (and `dist/hwscan-windows-x64.exe`)
+- **Linux**: `hwscan-linux-x64` (and `dist/hwscan-linux-x64`)
 
 ---
 
-## 🤖 GitHub CI/CD Multi-OS Matrix
+## 🤖 GitHub CI/CD Matrix
 
 The repository includes a ready-to-use GitHub Actions workflow (`.github/workflows/build-and-release.yml`).
 
 When you push a git tag (e.g., `v1.0.0`):
-1. Runs three parallel builders on `windows-latest`, `ubuntu-latest`, and `macos-latest`.
-2. Packages standalone self-contained binaries for each platform.
-3. Automatically publishes a GitHub Release with all three executables attached for direct download!
+1. Runs parallel builders on `windows-latest` and `ubuntu-latest`.
+2. Packages standalone self-contained binaries for Windows and Linux.
+3. Automatically publishes a GitHub Release with both executables attached!
 
 ---
 
@@ -260,7 +238,7 @@ When you push a git tag (e.g., `v1.0.0`):
 Get a complete local development environment running and launch the application in under 10 minutes.
 
 ### 1. Prerequisites
-- **Python**: Version 3.8 to 3.13 (Python 3.10+ recommended)
+- **Python**: Version 3.10 to 3.13
 - **Git**: Installed and available in PATH
 - **Linux only**: Install Tkinter support if running the GUI:
   ```bash
@@ -280,7 +258,7 @@ python -m venv .venv
 # On Windows (PowerShell / Command Prompt):
 .venv\Scripts\activate
 
-# On macOS / Linux:
+# On Linux:
 source .venv/bin/activate
 
 # 3. Install dependencies in editable mode (including dev tooling)
@@ -299,20 +277,17 @@ python -m hwscan
 python -m hwscan --cli
 python -m hwscan --full      # Extended telemetry with network/peripherals
 
-# Target C: Embedded Web Dashboard & Multi-OS Download Portal
+# Target C: Embedded Web Dashboard
 python -m hwscan --web --port 8080
 # Open http://localhost:8080 in your browser
 ```
 
 ### 4. Running the Automated Test Suite
-The project includes a 194-test regression and health verification suite:
+The project includes a comprehensive automated regression and health verification suite:
 
 ```bash
 # Run the complete test suite:
 pytest -v
-
-# Run only the audit & adversarial regression tests:
-pytest tests/test_audit_and_adversarial_regressions.py -v
 ```
 
 ### 5. Compiling Standalone Executables
@@ -321,7 +296,7 @@ To build a single-file portable binary for your operating system:
 ```bash
 python build.py
 ```
-Compiled standalone binaries are emitted directly into the `dist/` directory.
+Compiled standalone binaries are placed directly in the project root (`HardwareGauntlet.exe` on Windows / `hwscan-linux-x64` on Linux).
 
 ### 6. Developer Troubleshooting & Tips
 - **Windows UTF-8 Encoding**: If running in Command Prompt (`cmd.exe`), run `chcp 65001` to enable UTF-8 character rendering.

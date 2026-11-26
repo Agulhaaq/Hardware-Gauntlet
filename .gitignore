@@ -3,6 +3,7 @@ __pycache__/
 *.py[cod]
 *$py.class
 .pytest_cache/
+.mypy_cache/
 .ruff_cache/
 .coverage
 scratch/
@@ -28,7 +29,6 @@ ENV/
 
 # Output reports and runtime state
 *.html
-!distribution/download_page.html
 *.json
 !hwscan/data/*.json
 !hwscan/locales/*.json
@@ -48,7 +48,6 @@ patches/
 .env
 .env.*
 .env.local
-!.env.example
 
 # IDEs
 .idea/

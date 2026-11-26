@@ -12,20 +12,22 @@ def run_command(cmd: Union[str, List[str]], timeout: int = 10, shell: Optional[b
     if shell is None:
         shell = isinstance(cmd, str)
 
-    kwargs = {
-        "stdout": subprocess.PIPE,
-        "stderr": subprocess.PIPE,
-        "text": True,
-        "shell": shell,
-        "timeout": timeout,
-        "encoding": "utf-8",
-        "errors": "replace"
-    }
+    cflags = 0
     if sys.platform == "win32" and hasattr(subprocess, "CREATE_NO_WINDOW"):
-        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        cflags = subprocess.CREATE_NO_WINDOW
 
     try:
-        proc = subprocess.run(cmd, **kwargs)
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            shell=shell,
+            timeout=timeout,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=cflags,
+        )
         return proc.stdout.strip()
     except (subprocess.TimeoutExpired, subprocess.SubprocessError, FileNotFoundError, PermissionError):
         return ""
