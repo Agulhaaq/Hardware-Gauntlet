@@ -9,7 +9,7 @@ a = Analysis(
     ['hwscan/__main__.py'],
     pathex=[],
     binaries=[],
-    datas=[('assets', 'assets')],
+    datas=[('assets', 'assets'), ('hwscan/locales', 'hwscan/locales')],
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},

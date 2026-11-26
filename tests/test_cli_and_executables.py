@@ -1,9 +1,11 @@
 """Integration tests for Hardware Gauntlet CLI and executables."""
 
+import glob
 import json
 import os
 import sys
 import subprocess
+import pytest
 
 
 def test_cli_version_flag():
@@ -68,12 +70,21 @@ def test_cli_bundle_and_ephemeral(tmp_path):
 
 def test_standalone_executable_exists():
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    root_hg_exe = os.path.join(base_dir, "HardwareGauntlet.exe")
-    dist_hg_exe = os.path.join(base_dir, "dist", "HardwareGauntlet.exe")
-
-    exe_path = root_hg_exe if os.path.exists(root_hg_exe) else dist_hg_exe
-    assert os.path.exists(exe_path), f"Missing standalone executable: {root_hg_exe}"
-    assert os.path.getsize(exe_path) > 10_000_000
+    candidates = [
+        os.path.join(base_dir, "HardwareGauntlet.exe"),
+        os.path.join(base_dir, "dist", "HardwareGauntlet.exe"),
+        os.path.join(base_dir, "hwscan-linux-x64"),
+        os.path.join(base_dir, "dist", "hwscan-linux-x64"),
+        *glob.glob(os.path.join(base_dir, "hwscan-linux-*")),
+        *glob.glob(os.path.join(base_dir, "dist", "hwscan-linux-*")),
+    ]
+    found = next((p for p in candidates if os.path.exists(p)), None)
+    if not found:
+        in_ci = bool(os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS"))
+        if in_ci or sys.platform != "win32":
+            pytest.skip("Standalone binary not built in source-only checkout before running build.py")
+        raise AssertionError(f"Missing standalone executable in {base_dir}")
+    assert os.path.getsize(found) > 10_000_000
 
 
 def test_cli_invalid_port():

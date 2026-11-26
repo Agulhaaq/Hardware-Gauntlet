@@ -11,15 +11,13 @@ echo "Starting Hardware Gauntlet immediately without installation..."
 echo ""
 
 # Check for prebuilt native binary
-if [ -f "$DIR/hwscan-linux-x64" ]; then
-    chmod +x "$DIR/hwscan-linux-x64"
-    "$DIR/hwscan-linux-x64" "$@"
-    exit 0
-elif [ -f "$DIR/dist/hwscan-linux-x64" ]; then
-    chmod +x "$DIR/dist/hwscan-linux-x64"
-    "$DIR/dist/hwscan-linux-x64" "$@"
-    exit 0
-fi
+ARCH="$(uname -m)"
+for BIN in "$DIR/hwscan-linux-$ARCH" "$DIR/dist/hwscan-linux-$ARCH" "$DIR/hwscan-linux-x64" "$DIR/dist/hwscan-linux-x64"; do
+    if [ -f "$BIN" ]; then
+        chmod +x "$BIN"
+        exec "$BIN" "$@"
+    fi
+done
 
 # Fallback to Python environment
 if command -v python3 >/dev/null 2>&1; then

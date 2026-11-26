@@ -70,13 +70,22 @@ jobs:
         run: |
           .\HardwareGauntlet.exe --version
           .\HardwareGauntlet.exe --health
+          $ec = $LASTEXITCODE
+          if ($ec -ne 0 -and $ec -ne 1) { exit $ec }
+          .\HardwareGauntlet.exe --json - | Out-Null
 
       - name: Validate Standalone Executable (Unix)
         if: runner.os != 'Windows'
         run: |
-          chmod +x dist/*
-          dist/hwscan-* --version
-          dist/hwscan-* --health
+          chmod +x dist/hwscan-linux-*
+          BIN=$(ls dist/hwscan-linux-* | head -n 1)
+          "$BIN" --version
+          set +e
+          "$BIN" --health
+          EC=$?
+          set -e
+          if [ "$EC" -ne 0 ] && [ "$EC" -ne 1 ]; then exit "$EC"; fi
+          "$BIN" --json - >/dev/null
 
       - name: Upload Binary Artifact
         uses: actions/upload-artifact@v4

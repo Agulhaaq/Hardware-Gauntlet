@@ -42,3 +42,6 @@ hwscan = "hwscan.cli:main"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["hwscan*"]
+
+[tool.setuptools.package-data]
+hwscan = ["locales/*.json"]

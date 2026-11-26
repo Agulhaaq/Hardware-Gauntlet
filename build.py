@@ -57,6 +57,10 @@ def build():
     if os.path.exists("assets"):
         cmd.extend(["--add-data", f"assets{sep}assets"])
 
+    locales_dir = os.path.join("hwscan", "locales")
+    if os.path.exists(locales_dir):
+        cmd.extend(["--add-data", f"{locales_dir}{sep}{locales_dir}"])
+
     if current_os == "windows" and os.path.exists("assets/app.ico"):
         cmd.extend(["--icon", "assets/app.ico"])
 
@@ -88,9 +92,14 @@ def build():
                 except Exception:
                     pass
     elif current_os.startswith("linux"):
-        root_linux = os.path.join(os.getcwd(), "hwscan-linux-x64")
-        alias_linux = os.path.join(dist_dir, "hwscan-linux-x64")
-        for dest in (root_linux, alias_linux):
+        root_linux = os.path.join(os.getcwd(), bin_name)
+        dests = [root_linux]
+        if machine in ("x86_64", "amd64", "x64"):
+            dests.extend([
+                os.path.join(os.getcwd(), "hwscan-linux-x64"),
+                os.path.join(dist_dir, "hwscan-linux-x64"),
+            ])
+        for dest in dests:
             if target_file != dest:
                 try:
                     shutil.copy2(target_file, dest)

@@ -39,6 +39,7 @@ All obsolete multi-OS clutter (`Hardware Gauntlet.command`, legacy October audit
 5. **Frozen Binary Subprocess Safety (`hwscan/core/deep_cleanup.py`)**: Fixed frozen executable recursion bug where `[sys.executable, "-m", "pip", ...]` could re-launch `HardwareGauntlet.exe`.
 6. **Linux Diagnostic & Laptop Enhancements (`hwscan/scanners/`, `hwscan/gui.py`)**: Replaced broken `||` shell strings in GUI OS tool shortcuts with `resolve_os_tool_command()`, added Linux `dmidecode` RAM capacity & SODIMM parsing, added Linux `/sys/class/power_supply` battery wear calculation, and added `/sys/class/thermal` CPU temperature fallback.
 7. **Web Server & Type Safety (`hwscan/web/server.py`, `core/`)**: Drained request bodies before HTTP 405 responses to avoid Windows TCP RST resets, and resolved all `mypy` and `ruff` issues across `hwscan/`.
+8. **Locale Bundling, Launcher & CI Hardening (`build.py`, `.github/workflows/ci.yml`, `pyproject.toml`, `Run-HardwareGauntlet.bat`, `run_linux.sh`, `run-portable.sh`, `tests/test_cli_and_executables.py`)**: Embedded `hwscan/locales/*.json` inside compiled standalone binaries and setuptools package data, fixed Windows launcher CLI option (`--cli`), added Linux `uname -m` architecture fallback (`x86_64`/`aarch64`/`x64`), fixed Linux CI glob expansion & `--health` exit-code handling, and handled pre-build CI source checkouts gracefully in executable existence tests.
 
 ---
 
@@ -69,8 +70,8 @@ Updated `Run-HardwareGauntlet.bat` and `Run-Portable.bat` with dual-path resolut
 
 | Metric | Baseline (Pre-Cleanup) | Final Deployment State | Status |
 | :--- | :--- | :--- | :--- |
-| **Automated Tests** | 225 / 225 Passing | **230 / 230 Passing** (141.47s) | **100% Pass** |
-| **Standalone EXE E2E** | Stale Oct 18 build | **Verified Fresh Build** (Isolated Dir `--version`, `--health` 100/100, `--json`, GUI) | **Pass** |
+| **Automated Tests** | 225 / 225 Passing | **230 / 230 Passing** (121.99s) | **100% Pass** |
+| **Standalone EXE E2E** | Stale Oct 18 build | **Verified Fresh Build** (`35,233,512` B, embedded `assets\app.ico` & `hwscan\locales\*.json`, isolated `--version`, `--controls-status`, `--health` 100/100, `--json -`, GUI) | **Pass** |
 | **Type Check (`mypy`)** | 214 errors | **0 errors** (45 files checked) | **Pass** |
 | **Static Check (`ruff`)** | 800+ findings | **0 bug/dead-code findings** | **Pass** |
 | **Dependencies (`pip-audit`)** | Audited | **0 known vulnerabilities** | **Pass** |

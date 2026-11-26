@@ -45,11 +45,11 @@ echo.
 echo [*] Running Hardware Diagnostic Engine...
 echo.
 if exist "%~dp0HardwareGauntlet.exe" (
-    "%~dp0HardwareGauntlet.exe"
+    "%~dp0HardwareGauntlet.exe" --cli
 ) else if exist "%~dp0dist\HardwareGauntlet.exe" (
-    "%~dp0dist\HardwareGauntlet.exe"
+    "%~dp0dist\HardwareGauntlet.exe" --cli
 ) else (
-    python -m hwscan
+    python -m hwscan --cli
 )
 echo.
 pause
