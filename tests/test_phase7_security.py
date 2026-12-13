@@ -10,6 +10,7 @@ Tests:
 
 import os
 import sys
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from hwscan.scanners.security import SecurityScanner
@@ -44,16 +45,81 @@ def test_zero_network_traffic_during_scan_and_stress():
 
 
 def test_security_scanner_windows_registry_checks():
-    """Verify SecurityScanner correctly reads Secure Boot and TPM info."""
+    """Verify SecurityScanner safely handles live scans and mocked Windows registry values."""
     scanner = SecurityScanner()
     info = scanner.scan()
 
-    # On this Windows 11 host:
     if sys.platform == "win32":
-        assert info.secure_boot is True
-        assert info.tpm_present is True
-        assert info.tpm_ready is True
-        assert info.tpm_version is not None and "2.0" in info.tpm_version
+        assert info.secure_boot in (True, False, None)
+        assert info.tpm_present in (True, False, None)
+        assert info.tpm_ready in (True, False, None)
+        assert info.virtualization_enabled in (True, False, None)
+
+
+def _scan_with_mocked_winreg(registry_values):
+    """Run SecurityScanner().scan() on simulated Windows using mocked winreg keys."""
+    class FakeKey:
+        def __init__(self, subkey):
+            self.subkey = subkey
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    hklm = object()
+
+    def fake_open_key(root, subkey):
+        if root is not hklm or subkey not in registry_values:
+            raise FileNotFoundError(subkey)
+        return FakeKey(subkey)
+
+    def fake_query_value_ex(key, value_name):
+        entries = registry_values[key.subkey]
+        if value_name not in entries:
+            raise FileNotFoundError(value_name)
+        return entries[value_name], 4
+
+    fake_winreg = SimpleNamespace(
+        HKEY_LOCAL_MACHINE=hklm,
+        OpenKey=fake_open_key,
+        QueryValueEx=fake_query_value_ex,
+    )
+
+    with (
+        patch("platform.system", return_value="Windows"),
+        patch.dict(sys.modules, {"winreg": fake_winreg}),
+        patch("hwscan.scanners.security.run_command", return_value=""),
+    ):
+        return SecurityScanner().scan()
+
+
+def test_security_scanner_mocked_secure_boot_states():
+    """Verify Secure Boot registry states: enabled (True), disabled (False), missing key (None)."""
+    enabled_info = _scan_with_mocked_winreg({
+        r"SYSTEM\CurrentControlSet\Control\SecureBoot\State": {"UEFISecureBootEnabled": 1},
+        r"SYSTEM\CurrentControlSet\Services\TPM\WMI": {
+            "TaskReadyForStorage": 1,
+            "FirmwareVersionAtLastProvision": "3.94.0.5",
+        },
+        r"SYSTEM\CurrentControlSet\Control\DeviceGuard": {
+            "EnableVirtualizationBasedSecurity": 1,
+        },
+    })
+    assert enabled_info.secure_boot is True
+    assert enabled_info.tpm_present is True
+    assert enabled_info.tpm_ready is True
+    assert enabled_info.tpm_version == "2.0 (FW 3.94.0.5)"
+    assert enabled_info.virtualization_enabled is True
+
+    disabled_info = _scan_with_mocked_winreg({
+        r"SYSTEM\CurrentControlSet\Control\SecureBoot\State": {"UEFISecureBootEnabled": 0},
+    })
+    assert disabled_info.secure_boot is False
+
+    missing_info = _scan_with_mocked_winreg({})
+    assert missing_info.secure_boot is None
 
 
 def test_zero_shell_true_in_codebase():
