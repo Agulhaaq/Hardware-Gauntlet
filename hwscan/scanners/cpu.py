@@ -3,6 +3,7 @@
 import os
 import platform
 import json
+from typing import Any
 
 try:
     import psutil
@@ -56,12 +57,13 @@ class CPUScanner(BaseScanner):
         # Fast-path Windows Registry probe (<0.5ms)
         try:
             import winreg
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
-                name, _ = winreg.QueryValueEx(key, "ProcessorNameString")
+            winreg_api: Any = winreg
+            with winreg_api.OpenKey(winreg_api.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
+                name, _ = winreg_api.QueryValueEx(key, "ProcessorNameString")
                 if name and isinstance(name, str) and name.strip():
                     info.model = name.strip()
                 try:
-                    mhz, _ = winreg.QueryValueEx(key, "~MHz")
+                    mhz, _ = winreg_api.QueryValueEx(key, "~MHz")
                     if mhz and isinstance(mhz, (int, float)) and mhz > 0:
                         info.base_clock_mhz = float(mhz)
                         if not info.max_clock_mhz:
@@ -69,13 +71,13 @@ class CPUScanner(BaseScanner):
                 except Exception:
                     pass
                 try:
-                    vendor, _ = winreg.QueryValueEx(key, "VendorIdentifier")
+                    vendor, _ = winreg_api.QueryValueEx(key, "VendorIdentifier")
                     if vendor and isinstance(vendor, str) and vendor.strip():
                         info.vendor = vendor.strip()
                 except Exception:
                     pass
                 try:
-                    ident, _ = winreg.QueryValueEx(key, "Identifier")
+                    ident, _ = winreg_api.QueryValueEx(key, "Identifier")
                     if ident and not info.architecture:
                         info.architecture = str(ident)
                 except Exception:

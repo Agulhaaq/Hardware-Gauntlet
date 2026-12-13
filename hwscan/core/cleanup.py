@@ -273,8 +273,9 @@ def clean_ram(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
         log("Trimming idle process working sets via Windows memory manager...")
         try:
             import ctypes
-            kernel32 = ctypes.windll.kernel32
-            psapi = ctypes.windll.psapi
+            ctypes_api: Any = ctypes
+            kernel32 = ctypes_api.windll.kernel32
+            psapi = ctypes_api.windll.psapi
             PROCESS_SET_QUOTA = 0x0100
             PROCESS_QUERY_INFORMATION = 0x0400
             flags = PROCESS_SET_QUOTA | PROCESS_QUERY_INFORMATION

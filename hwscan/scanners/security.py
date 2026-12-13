@@ -2,6 +2,7 @@
 
 import os
 import platform
+from typing import Any
 
 from hwscan.scanners.base import BaseScanner
 from hwscan.core.models import SecurityInfo
@@ -28,8 +29,9 @@ class SecurityScanner(BaseScanner):
         # 1. Fast Secure Boot via direct Windows Registry (~0.0001s)
         try:
             import winreg
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\SecureBoot\State") as k:
-                val, _ = winreg.QueryValueEx(k, "UEFISecureBootEnabled")
+            winreg_api: Any = winreg
+            with winreg_api.OpenKey(winreg_api.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\SecureBoot\State") as k:
+                val, _ = winreg_api.QueryValueEx(k, "UEFISecureBootEnabled")
                 info.secure_boot = bool(val == 1)
         except Exception:
             pass
@@ -37,10 +39,11 @@ class SecurityScanner(BaseScanner):
         # 2. Fast TPM detection via Registry (~0.0001s)
         try:
             import winreg
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services\TPM\WMI") as k:
-                ready_storage, _ = winreg.QueryValueEx(k, "TaskReadyForStorage")
+            winreg_api = winreg
+            with winreg_api.OpenKey(winreg_api.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services\TPM\WMI") as k:
+                ready_storage, _ = winreg_api.QueryValueEx(k, "TaskReadyForStorage")
                 try:
-                    fw_ver, _ = winreg.QueryValueEx(k, "FirmwareVersionAtLastProvision")
+                    fw_ver, _ = winreg_api.QueryValueEx(k, "FirmwareVersionAtLastProvision")
                 except Exception:
                     fw_ver = None
                 info.tpm_present = True
@@ -49,7 +52,8 @@ class SecurityScanner(BaseScanner):
         except Exception:
             try:
                 import winreg
-                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services\TPM") as k:
+                winreg_api = winreg
+                with winreg_api.OpenKey(winreg_api.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services\TPM") as k:
                     info.tpm_present = True
                     info.tpm_ready = True
                     info.tpm_version = "2.0 (Detected)"
@@ -59,8 +63,9 @@ class SecurityScanner(BaseScanner):
         # 3. Virtualization detection via VBS, hypervisor registry, and WMI
         try:
             import winreg
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\DeviceGuard") as k:
-                vbs, _ = winreg.QueryValueEx(k, "EnableVirtualizationBasedSecurity")
+            winreg_api = winreg
+            with winreg_api.OpenKey(winreg_api.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\DeviceGuard") as k:
+                vbs, _ = winreg_api.QueryValueEx(k, "EnableVirtualizationBasedSecurity")
                 if vbs == 1:
                     info.virtualization_enabled = True
         except Exception:
@@ -69,7 +74,8 @@ class SecurityScanner(BaseScanner):
         if info.virtualization_enabled is None:
             try:
                 import winreg
-                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization") as k:
+                winreg_api = winreg
+                with winreg_api.OpenKey(winreg_api.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization") as k:
                     info.virtualization_enabled = True
             except Exception:
                 pass
