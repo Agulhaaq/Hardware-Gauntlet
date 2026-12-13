@@ -279,7 +279,10 @@ def main():
 
     # Health check mode
     if args.health:
-        print(f"Hardware Health Score: {report.health_score}/100")
+        status_label = getattr(report, "health_status", "") or (
+            "HEALTHY" if report.health_score >= 85 else ("ATTENTION" if report.health_score >= 70 else "CRITICAL")
+        )
+        print(f"Hardware Health Score: {report.health_score}/100 ({status_label})")
         has_critical = any(w.level == "CRITICAL" for w in report.warnings)
         sys.exit(1 if has_critical or report.health_score < 70 else 0)
 

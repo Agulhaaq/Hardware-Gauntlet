@@ -41,7 +41,7 @@ class DiagnosticBundleReporter:
             f"OS / Kernel  : {report.system.os_name} {report.system.os_version} ({report.system.os_arch})",
             f"Kernel Build : {report.system.kernel} (Build {report.system.os_build})",
             f"Uptime       : {report.system.uptime_formatted}",
-            f"Health Score : {report.health_score} / 100",
+            f"Health Score : {report.health_score} / 100 ({getattr(report, 'health_status', '') or ('HEALTHY' if report.health_score >= 85 else ('ATTENTION' if report.health_score >= 70 else 'CRITICAL'))})",
             "-" * 72,
             "PROCESSOR (CPU):",
             f"  Model      : {report.cpu.model}",

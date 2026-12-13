@@ -2767,8 +2767,12 @@ class HardwareGauntletGUI:
             self._is_scanning = False
             self.current_report = report
             score = report.health_score
+            report_status = getattr(report, "health_status", None)
 
-            status_text = "OPTIMAL" if score >= 85 else ("ATTENTION" if score >= 70 else "CRITICAL")
+            if report_status == "INCOMPLETE":
+                status_text = "INCOMPLETE"
+            else:
+                status_text = report_status or ("HEALTHY" if score >= 85 else ("ATTENTION" if score >= 70 else "CRITICAL"))
             dial_health.update_value(str(score), float(score), status_text)
 
             lbl_subtitle.config(text=f"Host: {report.system.hostname} • OS: {report.system.os_name} ({report.system.os_arch}) • Uptime: {report.system.uptime_formatted}")
@@ -2833,15 +2837,16 @@ class HardwareGauntletGUI:
             mem_bar_fill.place(x=0, y=0, relheight=1.0, relwidth=max(0.05, min(1.0, mem_pct)))
 
             # Bento Tile 2: SSD Health & TRIM
-            has_storage_warning = any(w.category == "storage" for w in (report.warnings or []))
-            free_pct = 0
-            if report.storage.partitions:
+            has_storage_warning = any(w.category.lower() == "storage" for w in (report.warnings or []))
+            if not report.storage.partitions:
+                lbl_tssd_val.config(text="INCOMPLETE (N/A)", fg="#f59e0b")
+            else:
                 p0 = report.storage.partitions[0]
                 free_pct = max(0, int(round((p0.free_bytes / max(1, p0.total_bytes)) * 100)))
-            if has_storage_warning:
-                lbl_tssd_val.config(text=f"WARNING ({free_pct}% FREE)", fg="#f59e0b")
-            else:
-                lbl_tssd_val.config(text=f"HEALTHY ({free_pct}% FREE)", fg="#10b981")
+                if has_storage_warning:
+                    lbl_tssd_val.config(text=f"WARNING ({free_pct}% FREE)", fg="#f59e0b")
+                else:
+                    lbl_tssd_val.config(text=f"HEALTHY ({free_pct}% FREE)", fg="#10b981")
 
             # Update Purge Button with real calculated reclaimable bytes
             try:
@@ -2867,13 +2872,19 @@ class HardwareGauntletGUI:
                     warn_rows.append((w.level, w.category, f"{w.title}: {w.description}"))
                 w_cnt = len(report.warnings)
                 lbl_findings_badge.config(
-                    text=f"● {w_cnt} NOTICE{'S' if w_cnt > 1 else ''}",
+                    text=f"● {'INCOMPLETE • ' if status_text == 'INCOMPLETE' else ''}{w_cnt} NOTICE{'S' if w_cnt > 1 else ''}",
+                    fg="#f59e0b"
+                )
+            elif status_text == "INCOMPLETE":
+                warn_rows.append(("INFO", "Telemetry", "Critical hardware telemetry could not be read."))
+                lbl_findings_badge.config(
+                    text="● INCOMPLETE",
                     fg="#f59e0b"
                 )
             else:
                 warn_rows.append(("HEALTHY", "System", "All hardware components operating with optimal parameters."))
                 lbl_findings_badge.config(
-                    text="● OPTIMAL (0 NOTICES)",
+                    text="● HEALTHY (0 NOTICES)",
                     fg="#10b981"
                 )
             populate_tree(tree_warn, warn_rows)

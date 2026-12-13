@@ -77,7 +77,7 @@ class HardwareScannerEngine:
             peripherals = fut_peripherals.result()
             security = fut_security.result()
 
-        health_score, warnings = self._evaluate_health(
+        health_score, warnings, health_status, missing_critical = self._assess_health(
             system, cpu, memory, storage, security, battery
         )
 
@@ -95,6 +95,8 @@ class HardwareScannerEngine:
             peripherals=peripherals,
             security=security,
             health_score=health_score,
+            health_status=health_status,
+            missing_critical_data=missing_critical,
             warnings=warnings,
             scan_duration_seconds=duration
         )
@@ -108,10 +110,19 @@ class HardwareScannerEngine:
         self, system, cpu, memory, storage, security, battery
     ) -> Tuple[int, List[HealthWarning]]:
         """Compute health score (0-100) and identify optimization/security warnings."""
+        score, warnings, _status, _missing = self._assess_health(
+            system, cpu, memory, storage, security, battery
+        )
+        return score, warnings
+
+    def _assess_health(
+        self, system, cpu, memory, storage, security, battery
+    ) -> Tuple[int, List[HealthWarning], str, List[str]]:
+        """Compute health score (0-100), completeness status, missing fields, and warnings."""
         score = 100
         warnings: List[HealthWarning] = []
 
-        # 1. Storage checks
+        # 1. Storage partition usage checks
         for part in storage.partitions:
             if part.percent >= 90.0:
                 score -= 15
@@ -128,6 +139,31 @@ class HardwareScannerEngine:
                     level="WARNING",
                     title=f"High Disk Usage on {part.mountpoint}",
                     description=f"Partition {part.mountpoint} is {part.percent}% full ({part.free_formatted} free)."
+                ))
+
+        # 1b. Physical disk SMART status and wear checks
+        healthy_smart = {"healthy", "ok", "passed", "good"}
+        unreadable_smart = {"", "unknown", "n/a", "unavailable"}
+        critical_smart_tokens = ("unhealthy", "fail", "critical", "pred", "bad", "error")
+        for disk in getattr(storage, "physical_disks", []):
+            smart_norm = (getattr(disk, "smart_status", "") or "").strip().lower()
+            if smart_norm not in healthy_smart and smart_norm not in unreadable_smart:
+                is_crit = any(tok in smart_norm for tok in critical_smart_tokens)
+                score -= 20 if is_crit else 10
+                warnings.append(HealthWarning(
+                    category="Storage",
+                    level="CRITICAL" if is_crit else "WARNING",
+                    title=f"Unhealthy Disk SMART Status ({disk.model})",
+                    description=f"Physical drive '{disk.model}' reported SMART status '{disk.smart_status}'."
+                ))
+            wear_pct = getattr(disk, "wear_percent", None)
+            if wear_pct is not None and wear_pct >= 90.0:
+                score -= 10
+                warnings.append(HealthWarning(
+                    category="Storage",
+                    level="WARNING",
+                    title=f"High SSD Wear Level ({disk.model})",
+                    description=f"Physical drive '{disk.model}' reports {wear_pct:.0f}% rated endurance consumed."
                 ))
 
         # 2. Memory checks
@@ -184,15 +220,67 @@ class HardwareScannerEngine:
                 description="VT-x / AMD-V is disabled in BIOS. Enable it to run WSL2, Docker, or Virtual Machines."
             ))
 
-        # 4. Battery checks (if laptop)
-        if battery.has_battery and battery.cycle_count and battery.cycle_count > 800:
-            score -= 10
-            warnings.append(HealthWarning(
-                category="Battery",
-                level="WARNING",
-                title="High Battery Cycle Count",
-                description=f"Battery has reached {battery.cycle_count} charge cycles. Capacity may be degraded."
-            ))
+        # 4. Battery checks (desktops with no battery are normal and skipped)
+        if battery.has_battery:
+            if battery.cycle_count and battery.cycle_count > 800:
+                score -= 10
+                warnings.append(HealthWarning(
+                    category="Battery",
+                    level="WARNING",
+                    title="High Battery Cycle Count",
+                    description=f"Battery has reached {battery.cycle_count} charge cycles. Capacity may be degraded."
+                ))
+            b_health = (getattr(battery, "health_status", "") or "").strip().lower()
+            degraded_tokens = ("degraded", "poor", "replace", "service", "bad", "critical", "fail")
+            if any(tok in b_health for tok in degraded_tokens):
+                score -= 10
+                warnings.append(HealthWarning(
+                    category="Battery",
+                    level="WARNING",
+                    title="Degraded Battery Health",
+                    description=f"Laptop battery health reported as '{battery.health_status}'."
+                ))
+            elif "fair" in b_health:
+                score -= 5
+                warnings.append(HealthWarning(
+                    category="Battery",
+                    level="WARNING",
+                    title="Fair / Aging Battery Health",
+                    description=f"Laptop battery capacity is wearing down ('{battery.health_status}')."
+                ))
+
+        # 5. Critical telemetry completeness check (not treated as hardware fault)
+        missing_critical: List[str] = []
+        if not getattr(system, "os_name", "") or system.os_name in ("Unknown", ""):
+            missing_critical.append("OS telemetry")
+        if not getattr(cpu, "model", "") or cpu.model in ("Unknown", "") or getattr(cpu, "logical_cores", 0) <= 0:
+            missing_critical.append("CPU telemetry")
+        if getattr(memory, "total_bytes", 0) <= 0:
+            missing_critical.append("Memory capacity")
+        if not getattr(storage, "partitions", None):
+            missing_critical.append("Storage partitions")
+        if (
+            getattr(security, "secure_boot", None) is None
+            and getattr(security, "tpm_present", None) is None
+            and getattr(security, "virtualization_enabled", None) is None
+        ):
+            missing_critical.append("Security firmware state")
 
         score = max(0, min(100, score))
-        return score, warnings
+        if missing_critical:
+            # Cap score below 100 / Healthy without flagging as a hardware fault
+            score = min(score, 84)
+            health_status = "INCOMPLETE"
+            warnings.append(HealthWarning(
+                category="Telemetry",
+                level="INFO",
+                title="Incomplete Hardware Scan (INCOMPLETE)",
+                description=(
+                    f"Critical telemetry could not be read: {', '.join(missing_critical)}. "
+                    "Incomplete visibility is not treated as a confirmed hardware fault."
+                ),
+            ))
+        else:
+            health_status = "HEALTHY" if score >= 85 else ("ATTENTION" if score >= 70 else "CRITICAL")
+
+        return score, warnings, health_status, missing_critical

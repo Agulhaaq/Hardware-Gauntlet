@@ -14,7 +14,8 @@ class MarkdownReporter:
         md.append(f"# ⚡ Hardware Gauntlet Diagnostic Report")
         md.append(f"**Generated:** {report.system.timestamp}  ")
         md.append(f"**Host:** `{report.system.hostname}` | **OS:** {report.system.os_name} ({report.system.os_arch})  ")
-        md.append(f"**Health Score:** **{report.health_score} / 100**  ")
+        status_lbl = getattr(report, "health_status", "")
+        md.append(f"**Health Score:** **{report.health_score} / 100**" + (f" ({status_lbl})" if status_lbl else "") + "  ")
         md.append("")
 
         # Diagnostics Warnings

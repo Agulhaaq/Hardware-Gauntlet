@@ -20,7 +20,7 @@ def _esc(val: object) -> str:
 class HTMLReporter:
     """Generates a modern, self-contained interactive HTML hardware audit report with radial dials."""
 
-    def _generate_svg_dial(self, score: int, title: str = "HEALTH SCORE") -> str:
+    def _generate_svg_dial(self, score: int, title: str = "HEALTH SCORE", status_label: str = "") -> str:
         ticks = 42
         start_deg = 135.0
         sweep_deg = 270.0
@@ -43,7 +43,7 @@ class HTMLReporter:
             lines_svg.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="{color}" stroke-width="{width}" stroke-linecap="round" />')
 
         ticks_str = "\n            ".join(lines_svg)
-        sub = "OPTIMAL" if score >= 85 else ("ATTENTION" if score >= 70 else "CRITICAL")
+        sub = status_label or ("HEALTHY" if score >= 85 else ("ATTENTION" if score >= 70 else "CRITICAL"))
         return f"""
         <svg width="180" height="180" viewBox="0 0 180 180" class="dial-svg">
             {ticks_str}
@@ -61,7 +61,8 @@ class HTMLReporter:
         # Escape </ sequences to prevent premature </script> closing and DOM XSS injection
         report_json_escaped = report_json.replace("</", "<\\u002f")
         score = report.health_score
-        svg_dial = self._generate_svg_dial(score, "HEALTH SCORE")
+        status_label = getattr(report, "health_status", "")
+        svg_dial = self._generate_svg_dial(score, "HEALTH SCORE", status_label=status_label)
 
         part_rows = ""
         for p in report.storage.partitions:
@@ -390,8 +391,8 @@ class HTMLReporter:
                 </div>
                 <div class="stat-card">
                     <h4>CARD 05 — Security & Boot</h4>
-                    <div class="val">{'Secure Boot OK' if report.security.secure_boot else 'Secure Boot OFF'}</div>
-                    <div class="sub">TPM: {'Active' if report.security.tpm_present else 'None'} | VT-x/AMD-V: {'Active' if report.security.virtualization_enabled else 'Disabled'}</div>
+                    <div class="val">{'Secure Boot OK' if report.security.secure_boot else ('Secure Boot OFF' if report.security.secure_boot is False else 'Secure Boot Unknown')}</div>
+                    <div class="sub">TPM: {'Active' if report.security.tpm_present else ('None' if report.security.tpm_present is False else 'Unknown')} | VT-x/AMD-V: {'Active' if report.security.virtualization_enabled else ('Disabled' if report.security.virtualization_enabled is False else 'Unknown')}</div>
                 </div>
             </div>
         </div>
