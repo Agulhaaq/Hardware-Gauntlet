@@ -1,6 +1,7 @@
 """CPU Scanner for Hardware Gauntlet."""
 
 import os
+import re
 import platform
 import json
 from typing import Any
@@ -188,12 +189,30 @@ class CPUScanner(BaseScanner):
                                     info.model = v
                                 elif k == "vendor_id" and info.vendor == "Unknown":
                                     info.vendor = v
-                                elif k == "cpu MHz" and info.base_clock_mhz == 0:
-                                    info.base_clock_mhz = float(v)
                                 elif k == "flags" and not info.features:
                                     flags = v.split()
                                     info.features = [f.upper() for f in ["avx", "avx2", "sse4_2", "aes", "vmx", "svm"] if f in flags]
                 except Exception:
+                    pass
+
+        # Set base_clock_mhz only from a real base-frequency source (never current or max frequency).
+        sysfs_base_path = "/sys/devices/system/cpu/cpu0/cpufreq/base_frequency"
+        try:
+            with open(sysfs_base_path, "r", encoding="utf-8", errors="replace") as bf:
+                khz = float(bf.read().strip())
+            if khz > 0:
+                info.base_clock_mhz = round(khz / 1000.0, 2)
+        except Exception:
+            pass
+
+        if info.base_clock_mhz <= 0 and info.model:
+            match = re.search(r"@\s*(\d+(?:\.\d+)?)\s*GHz\b", info.model, re.IGNORECASE)
+            if match:
+                try:
+                    ghz = float(match.group(1))
+                    if ghz > 0:
+                        info.base_clock_mhz = round(ghz * 1000.0, 2)
+                except ValueError:
                     pass
 
         try:

@@ -414,6 +414,7 @@ class HTMLReporter:
                 <div><span class="label">CPU Full Model</span><span class="val">{_esc(report.cpu.model)}</span></div>
                 <div><span class="label">CPU Architecture</span><span class="val">{_esc(report.cpu.architecture)}</span></div>
                 <div><span class="label">Physical / Logical Cores</span><span class="val">{report.cpu.physical_cores} Cores / {report.cpu.logical_cores} Threads</span></div>
+                <div><span class="label">CPU Clocks</span><span class="val">Base: {format_hz(report.cpu.base_clock_mhz)} | Max: {format_hz(report.cpu.max_clock_mhz)}</span></div>
                 <div><span class="label">L2 / L3 Cache</span><span class="val">L2: {_esc(report.cpu.cache_l2)} | L3: {_esc(report.cpu.cache_l3)}</span></div>
                 <div><span class="label">Motherboard Vendor</span><span class="val">{_esc(report.motherboard.manufacturer)}</span></div>
                 <div><span class="label">Motherboard Model</span><span class="val">{_esc(report.motherboard.product_name)}</span></div>

@@ -81,7 +81,11 @@ class ConsoleReporter:
         cpu_table.add_column("Resource", style="bold white", width=22)
         cpu_table.add_column("Details", style="white")
 
-        clock_str = f"{format_hz(report.cpu.max_clock_mhz)} (Base: {format_hz(report.cpu.base_clock_mhz)})" if report.cpu.max_clock_mhz else "N/A"
+        clock_str = (
+            f"{format_hz(report.cpu.max_clock_mhz)} (Base: {format_hz(report.cpu.base_clock_mhz)})"
+            if (report.cpu.max_clock_mhz or report.cpu.base_clock_mhz)
+            else "N/A"
+        )
         cpu_table.add_row("Processor (CPU)", report.cpu.model)
         cpu_table.add_row("Cores & Threads", f"{report.cpu.physical_cores} Physical Cores / {report.cpu.logical_cores} Threads")
         cpu_table.add_row("Clock Speed", clock_str)

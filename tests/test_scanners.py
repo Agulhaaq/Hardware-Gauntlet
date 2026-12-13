@@ -1,6 +1,13 @@
 """Unit and integration tests for hardware scanners."""
 
+import io
+import json
+import os
+import tempfile
 import unittest
+import zipfile
+from types import SimpleNamespace
+from unittest.mock import patch
 from hwscan.scanners.system import SystemScanner
 from hwscan.scanners.cpu import CPUScanner
 from hwscan.scanners.memory import MemoryScanner
@@ -30,7 +37,7 @@ class TestScanners(unittest.TestCase):
         self.assertGreater(info.logical_cores, 0)
         self.assertGreater(info.physical_cores, 0)
         self.assertIsInstance(info.features, list)
-        self.assertGreater(info.base_clock_mhz, 0)
+        self.assertGreaterEqual(info.base_clock_mhz, 0)
 
     def test_memory_scanner(self):
         scanner = MemoryScanner()
@@ -154,6 +161,168 @@ Memory Device
             self.assertEqual(info.cycle_count, 142)
             self.assertIn("Healthy", info.health_status)
             self.assertIn("90%", info.health_status)
+
+    def _run_mocked_linux_cpu_scan(self, lscpu_entries=None, sysfs_base_khz=None, cpuinfo_text=None, cpu_freq=None):
+        """Run CPUScanner().scan() under simulated Linux telemetry sources."""
+        import builtins
+        from hwscan.scanners import cpu as cpu_mod
+
+        lscpu_payload = ""
+        if lscpu_entries is not None:
+            lscpu_payload = json.dumps({
+                "lscpu": [{"field": f"{k}:", "data": v} for k, v in lscpu_entries.items()]
+            })
+
+        orig_open = builtins.open
+        orig_exists = os.path.exists
+
+        def fake_open(path, *args, **kwargs):
+            if path == "/sys/devices/system/cpu/cpu0/cpufreq/base_frequency":
+                if sysfs_base_khz is None:
+                    raise FileNotFoundError(path)
+                return io.StringIO(str(sysfs_base_khz))
+            if path == "/proc/cpuinfo":
+                if cpuinfo_text is None:
+                    raise FileNotFoundError(path)
+                return io.StringIO(cpuinfo_text)
+            return orig_open(path, *args, **kwargs)
+
+        def fake_exists(path):
+            if path == "/proc/cpuinfo":
+                return cpuinfo_text is not None
+            return orig_exists(path)
+
+        fake_psutil = SimpleNamespace(
+            cpu_percent=lambda interval=0.1: 5.0,
+            cpu_count=lambda logical=True: 8 if logical else 4,
+            cpu_freq=lambda: cpu_freq,
+        )
+
+        with (
+            patch("platform.system", return_value="Linux"),
+            patch("hwscan.scanners.cpu.psutil", fake_psutil),
+            patch("hwscan.scanners.cpu.run_command", side_effect=lambda cmd, **kw: lscpu_payload if cmd[:2] == ["lscpu", "--json"] else ""),
+            patch("builtins.open", side_effect=fake_open),
+            patch("os.path.exists", side_effect=fake_exists),
+            patch("os.path.isdir", return_value=False),
+        ):
+            return cpu_mod.CPUScanner().scan()
+
+    def test_linux_cpu_base_clock_from_sysfs(self):
+        info = self._run_mocked_linux_cpu_scan(
+            lscpu_entries={
+                "Model name": "AMD EPYC 7763 64-Core Processor",
+                "Vendor ID": "AuthenticAMD",
+                "Core(s) per socket": "4",
+                "Socket(s)": "1",
+                "CPU(s)": "8",
+                "CPU max MHz": "3500.0000",
+            },
+            sysfs_base_khz="2450000\n",
+        )
+        self.assertEqual(info.base_clock_mhz, 2450.0)
+        self.assertEqual(info.max_clock_mhz, 3500.0)
+
+    def test_linux_cpu_base_clock_from_model_name(self):
+        info = self._run_mocked_linux_cpu_scan(
+            lscpu_entries={
+                "Model name": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+                "Vendor ID": "GenuineIntel",
+                "Core(s) per socket": "4",
+                "Socket(s)": "1",
+                "CPU(s)": "8",
+                "CPU max MHz": "3500.0000",
+            },
+            sysfs_base_khz=None,
+        )
+        self.assertEqual(info.base_clock_mhz, 2800.0)
+        self.assertEqual(info.max_clock_mhz, 3500.0)
+
+    def test_linux_cpu_unknown_base_clock_not_substituted_and_displays_na(self):
+        from hwscan.core.models import (
+            BatteryInfo, GPUInfo, HardwareReport, MemoryInfo,
+            MotherboardInfo, NetworkInfo, PeripheralInfo, SecurityInfo,
+            StorageInfo, SystemInfo,
+        )
+        from hwscan.core.utils import format_hz
+        from hwscan.reporters import (
+            CSVReporter, ConsoleReporter, DiagnosticBundleReporter,
+            HTMLReporter, JSONReporter, MarkdownReporter,
+        )
+
+        # Case A: lscpu gives max clock + psutil gives current & max, but neither sysfs base_frequency nor @ GHz exists
+        info_lscpu = self._run_mocked_linux_cpu_scan(
+            lscpu_entries={
+                "Model name": "AMD EPYC 7763 64-Core Processor",
+                "Vendor ID": "AuthenticAMD",
+                "Core(s) per socket": "4",
+                "Socket(s)": "1",
+                "CPU(s)": "8",
+                "CPU max MHz": "3500.0000",
+            },
+            sysfs_base_khz=None,
+            cpu_freq=SimpleNamespace(current=2150.0, min=1500.0, max=3500.0),
+        )
+        self.assertEqual(info_lscpu.base_clock_mhz, 0.0)
+        self.assertEqual(info_lscpu.max_clock_mhz, 3500.0)
+
+        # Case B: /proc/cpuinfo fallback with current 'cpu MHz' and psutil.cpu_freq(), no real base clock
+        info_cpuinfo = self._run_mocked_linux_cpu_scan(
+            lscpu_entries=None,
+            sysfs_base_khz=None,
+            cpuinfo_text="model name\t: Virtual Cloud Processor\nvendor_id\t: AuthenticAMD\ncpu MHz\t\t: 2445.123\n",
+            cpu_freq=SimpleNamespace(current=2445.1, min=1200.0, max=3600.0),
+        )
+        self.assertEqual(info_cpuinfo.base_clock_mhz, 0.0)
+
+        # Verify GUI label formatting and all human-readable reports show "N/A", not "0 MHz"
+        report = HardwareReport(
+            system=SystemInfo(hostname="linux-vm", os_name="Ubuntu 24.04", kernel="6.8"),
+            cpu=info_lscpu,
+            memory=MemoryInfo(total_bytes=8 * 1024**3, available_bytes=4 * 1024**3, used_bytes=4 * 1024**3, percent=50.0),
+            motherboard=MotherboardInfo(),
+            gpu=GPUInfo(),
+            storage=StorageInfo(),
+            network=NetworkInfo(),
+            battery=BatteryInfo(has_battery=False),
+            peripherals=PeripheralInfo(),
+            security=SecurityInfo(),
+        )
+
+        gui_freq_text = f"Max: {format_hz(report.cpu.max_clock_mhz)} (Base: {format_hz(report.cpu.base_clock_mhz)})"
+        self.assertIn("Base: N/A", gui_freq_text)
+        self.assertNotIn("0 MHz", gui_freq_text)
+
+        md_text = MarkdownReporter().to_markdown(report)
+        self.assertIn("- **Base Clock:** N/A", md_text)
+        self.assertNotIn("0 MHz", md_text)
+
+        html_text = HTMLReporter().to_html(report)
+        self.assertIn("Base: N/A", html_text)
+        self.assertNotIn("0 MHz", html_text)
+
+        csv_text = CSVReporter().to_csv(report)
+        self.assertIn("Processor,CPU,Base Clock,N/A,", csv_text)
+        self.assertNotIn("Base Clock,0,MHz", csv_text)
+
+        console_rep = ConsoleReporter()
+        if console_rep.console is not None:
+            console_rep.console.record = True
+            console_rep.render(report)
+            console_out = console_rep.console.export_text()
+            self.assertIn("Base: N/A", console_out)
+            self.assertNotIn("0 MHz", console_out)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            zip_path = os.path.join(tmpdir, "bundle.zip")
+            DiagnosticBundleReporter().create_bundle(report, zip_path)
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                summary_txt = zf.read("system_summary.txt").decode("utf-8")
+            self.assertIn("Clock Base : N/A", summary_txt)
+            self.assertNotIn("0 MHz", summary_txt)
+
+        parsed_json = json.loads(JSONReporter().to_json(report))
+        self.assertEqual(parsed_json["cpu"]["base_clock_mhz"], 0.0)
 
 
 if __name__ == "__main__":

@@ -42,6 +42,7 @@ class MarkdownReporter:
         md.append("## 🧠 Processor (CPU)")
         md.append(f"- **Model:** {report.cpu.model}")
         md.append(f"- **Cores / Threads:** {report.cpu.physical_cores} Physical Cores / {report.cpu.logical_cores} Threads")
+        md.append(f"- **Base Clock:** {format_hz(report.cpu.base_clock_mhz)}")
         md.append(f"- **Max Clock:** {format_hz(report.cpu.max_clock_mhz)}")
         md.append(f"- **Cache:** L2: {report.cpu.cache_l2} | L3: {report.cpu.cache_l3}")
         md.append(f"- **Features:** {', '.join(report.cpu.features)}")
