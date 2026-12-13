@@ -4,16 +4,59 @@ on:
   push:
     tags:
       - 'v*'
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  test:
+    name: Test on ${{ matrix.os }} (Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: "pip"
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install psutil rich Pillow pytest pytest-asyncio anyio mypy ruff pip-audit
+
+      - name: Run Secret and Security Audit
+        run: |
+          python scripts/security_audit.py
+
+      - name: Run Static Type Check (mypy)
+        run: |
+          mypy hwscan/ --ignore-missing-imports --follow-imports=skip --no-site-packages
+
+      - name: Run Linter (ruff)
+        run: |
+          ruff check --select F821,F811,F401,F841,E9,B,PLW0602,RUF012,RUF013 hwscan/ tests/ scripts/ build.py setup.py
+
+      - name: Run Dependency Audit (pip-audit)
+        run: |
+          pip-audit -r requirements.lock
+
+      - name: Run Test Suite
+        run: |
+          python -m pytest tests/ -v
+
   build-binaries:
     name: Build Binary on ${{ matrix.os }} (${{ matrix.arch }})
+    needs: test
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -28,10 +71,10 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.13'
           cache: 'pip'
@@ -47,7 +90,7 @@ jobs:
           python build.py
 
       - name: Upload Binary Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.target_name }}
           path: dist/${{ matrix.target_name }}
@@ -56,21 +99,23 @@ jobs:
     name: Publish GitHub Release
     needs: build-binaries
     if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Download all built binaries
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: release-artifacts
 
       - name: Create GitHub Release with Binaries
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: release-artifacts/**/*
           generate_release_notes: true
-          title: "Hardware Gauntlet Release ${{ github.ref_name }}"
-          draft: false
-          prerelease: false
+          name: "Hardware Gauntlet Release ${{ github.ref_name }}"
+          draft: true
+          prerelease: ${{ contains(github.ref_name, '-rc') }}
