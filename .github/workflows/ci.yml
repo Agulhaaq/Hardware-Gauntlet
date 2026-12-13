@@ -29,11 +29,23 @@ jobs:
       - name: Install Dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install psutil rich Pillow pytest pytest-asyncio anyio
+          python -m pip install psutil rich Pillow pytest pytest-asyncio anyio mypy ruff pip-audit
 
       - name: Run Secret and Security Audit
         run: |
           python scripts/security_audit.py
+
+      - name: Run Static Type Check (mypy)
+        run: |
+          mypy hwscan/ --ignore-missing-imports --follow-imports=skip --no-site-packages
+
+      - name: Run Linter (ruff)
+        run: |
+          ruff check --select F821,F811,F401,F841,E9,B,PLW0602,RUF012,RUF013 hwscan/ tests/ scripts/ build.py setup.py
+
+      - name: Run Dependency Audit (pip-audit)
+        run: |
+          pip-audit -r requirements.lock
 
       - name: Run Test Suite
         run: |

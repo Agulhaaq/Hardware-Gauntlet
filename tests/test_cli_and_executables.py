@@ -95,3 +95,21 @@ def test_cli_invalid_port():
     )
     assert result.returncode != 0
     assert "Invalid port" in result.stdout or "Invalid port" in result.stderr
+
+
+def test_ci_workflow_runs_mypy_ruff_and_pip_audit():
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    ci_path = os.path.join(base_dir, ".github", "workflows", "ci.yml")
+    assert os.path.exists(ci_path), "Missing .github/workflows/ci.yml"
+    with open(ci_path, "r", encoding="utf-8") as fh:
+        ci_text = fh.read()
+
+    for pkg in ("mypy", "ruff", "pip-audit"):
+        assert pkg in ci_text, f"CI workflow must install and run {pkg}"
+
+    assert "mypy hwscan/ --ignore-missing-imports --follow-imports=skip --no-site-packages" in ci_text
+    assert (
+        "ruff check --select F821,F811,F401,F841,E9,B,PLW0602,RUF012,RUF013 "
+        "hwscan/ tests/ scripts/ build.py setup.py"
+    ) in ci_text
+    assert "pip-audit -r requirements.lock" in ci_text
