@@ -21,12 +21,16 @@ done
 
 # Fallback to Python environment
 if command -v python3 >/dev/null 2>&1; then
+    if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'; then
+        echo "Error: Hardware Gauntlet requires Python 3.11 or newer when running from source (found $(python3 --version 2>&1 || echo unknown))." >&2
+        exit 1
+    fi
     if [ "$1" == "--cli" ] || [ -z "$DISPLAY" -a -z "$WAYLAND_DISPLAY" ]; then
         python3 -m hwscan "$@"
     else
         python3 -m hwscan.gui "$@" 2>/dev/null || python3 -m hwscan "$@"
     fi
 else
-    echo "Error: Python 3 or prebuilt binary not found."
+    echo "Error: Python 3.11+ or prebuilt binary not found." >&2
     exit 1
 fi

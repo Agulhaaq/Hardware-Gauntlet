@@ -18,5 +18,20 @@ if exist "%~dp0dist\HardwareGauntlet.exe" (
     exit
 )
 
+where python >nul 2>&1
+if errorlevel 1 (
+    echo [!] Error: Python 3.11 or newer was not found on PATH.
+    echo     Install Python 3.11+ or place HardwareGauntlet.exe beside this launcher.
+    pause
+    exit /b 1
+)
+python -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1
+if errorlevel 1 (
+    echo [!] Error: Hardware Gauntlet requires Python 3.11 or newer when running from source.
+    python --version
+    pause
+    exit /b 1
+)
+
 start "" pythonw -m hwscan.gui
 exit

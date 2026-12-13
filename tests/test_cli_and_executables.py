@@ -113,3 +113,32 @@ def test_ci_workflow_runs_mypy_ruff_and_pip_audit():
         "hwscan/ tests/ scripts/ build.py setup.py"
     ) in ci_text
     assert "pip-audit -r requirements.lock" in ci_text
+
+
+def test_python_311_minimum_enforced_and_documented(capsys):
+    import hwscan
+
+    with pytest.raises(SystemExit) as exc_info:
+        hwscan.check_python_version((3, 10, 14))
+    assert exc_info.value.code == 1
+    captured = capsys.readouterr()
+    assert "Python 3.11 or newer" in captured.err
+
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(base_dir, "pyproject.toml"), "r", encoding="utf-8") as fh:
+        pyproject_text = fh.read()
+    assert 'requires-python = ">=3.11"' in pyproject_text
+    assert "Programming Language :: Python :: 3.11" in pyproject_text
+    assert "Programming Language :: Python :: 3.10" not in pyproject_text
+
+    for wf in (".github/workflows/ci.yml", ".github/workflows/build-and-release.yml"):
+        with open(os.path.join(base_dir, wf), "r", encoding="utf-8") as fh:
+            wf_text = fh.read()
+        assert '"3.10"' not in wf_text
+        assert '["3.11", "3.12", "3.13"]' in wf_text
+
+    for launcher in ("Run-HardwareGauntlet.bat", "Run-Portable.bat", "run-portable.sh", "run_linux.sh"):
+        with open(os.path.join(base_dir, launcher), "r", encoding="utf-8") as fh:
+            text = fh.read()
+        assert "3, 11" in text
+        assert "Python 3.11" in text

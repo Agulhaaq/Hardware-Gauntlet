@@ -14,6 +14,12 @@ if sys.platform == "win32":
     except Exception:
         pass
 
+if sys.version_info < (3, 11):
+    sys.stderr.write(
+        f"Error: Hardware Gauntlet requires Python 3.11 or newer to build (detected {sys.version.split()[0]}).\n"
+    )
+    sys.exit(1)
+
 
 def build():
     print("=" * 60)

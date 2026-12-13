@@ -3,7 +3,7 @@
 > **Universal Cross-Platform Hardware Scanner & Diagnostic Suite for Windows and Linux (Laptops & Desktops).**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10+-brightgreen.svg)](https://www.python.org/)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-brightgreen.svg)](https://www.python.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey.svg)]()
 [![Build & Release](https://github.com/Agulhaaq/Hardware-Gauntlet/actions/workflows/build-and-release.yml/badge.svg)](https://github.com/Agulhaaq/Hardware-Gauntlet/actions)
 
@@ -238,7 +238,7 @@ When you push a git tag (e.g., `v1.0.0`):
 Get a complete local development environment running and launch the application in under 10 minutes.
 
 ### 1. Prerequisites
-- **Python**: Version 3.10 to 3.13
+- **Python**: Version 3.11 to 3.13
 - **Git**: Installed and available in PATH
 - **Linux only**: Install Tkinter support if running the GUI:
   ```bash
