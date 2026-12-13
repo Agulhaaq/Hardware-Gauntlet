@@ -1,6 +1,8 @@
 """Unit tests for UI components and theme system in hwscan.gui."""
 
+import sys
 import tkinter as tk
+from unittest.mock import MagicMock, patch
 from PIL import Image
 from hwscan.gui import (
     THEMES,
@@ -184,7 +186,32 @@ def test_powershell_cleanup_commands():
 def test_execute_powershell_cleanup():
     code, out, err = execute_powershell_cleanup("Write-Output 'cleanup-test-ok'")
     assert code == 0
-    assert "cleanup-test-ok" in out
+    if sys.platform == "win32":
+        assert "cleanup-test-ok" in out
+    else:
+        assert out == "PowerShell cleanup requires Windows environment."
+
+    with patch("hwscan.gui.sys.platform", "linux"):
+        ncode, nout, nerr = execute_powershell_cleanup("Write-Output 'ignored'")
+        assert (ncode, nout, nerr) == (0, "PowerShell cleanup requires Windows environment.", "")
+
+    fake_proc = MagicMock()
+    fake_proc.returncode = 0
+    fake_proc.communicate.return_value = ("cleanup-test-ok\n", "")
+    fake_startup = MagicMock(dwFlags=0, wShowWindow=1)
+    with (
+        patch("hwscan.gui.sys.platform", "win32"),
+        patch("hwscan.gui.subprocess.STARTUPINFO", return_value=fake_startup, create=True),
+        patch("hwscan.gui.subprocess.STARTF_USESHOWWINDOW", 1, create=True),
+        patch("hwscan.gui.subprocess.CREATE_NO_WINDOW", 0x08000000, create=True),
+        patch("hwscan.gui.subprocess.Popen", return_value=fake_proc) as mock_popen,
+    ):
+        wcode, wout, werr = execute_powershell_cleanup("Write-Output 'cleanup-test-ok'")
+        assert wcode == 0
+        assert "cleanup-test-ok" in wout
+        assert werr == ""
+        mock_popen.assert_called_once()
+        assert fake_startup.wShowWindow == 0
 
 
 def test_enable_high_dpi_awareness():
