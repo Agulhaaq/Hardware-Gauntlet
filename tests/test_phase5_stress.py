@@ -178,3 +178,105 @@ def test_stress_engine_telemetry_keys():
     assert len(completed) == 1
     assert completed[0]["thermal_emergency_aborted"] is False
     assert "PASSED (STABLE)" in completed[0]["stability_status"]
+
+
+def test_partial_mp_spawn_failure_cleans_up_started_workers():
+    """Partial mp.Process.start() failure must terminate already-started workers and leave no orphans."""
+    from unittest.mock import MagicMock
+
+    engine = StressTestEngine()
+    procs = []
+    for i in range(4):
+        p = MagicMock()
+        p.is_alive.return_value = True
+        if i == 2:
+            p.start.side_effect = OSError("Simulated spawn failure")
+        procs.append(p)
+
+    cleaned_before_fallback = []
+
+    def check_fallback(_stop_ev=None):
+        cleaned_before_fallback.append(procs[0].terminate.called and procs[1].terminate.called)
+
+    with patch("hwscan.core.stress_test.os.cpu_count", return_value=4), \
+         patch("hwscan.core.stress_test.mp.Process", side_effect=procs), \
+         patch("hwscan.core.stress_test.StressTestEngine._cpu_worker", side_effect=check_fallback), \
+         patch.object(engine, "get_cpu_temperature", return_value=50.0), \
+         patch.object(engine, "get_gpu_temperature", return_value=50.0), \
+         patch("hwscan.core.stress_test.psutil.cpu_percent", return_value=10.0):
+        engine.start_test(duration_seconds=1, test_cpu=True, test_ram=False, test_disk=False, test_gpu=False)
+        t0 = time.time()
+        while engine.is_running and (time.time() - t0) < 3.0:
+            time.sleep(0.05)
+
+    assert cleaned_before_fallback and all(cleaned_before_fallback)
+    assert procs[0].terminate.called or procs[0].kill.called
+    assert procs[1].terminate.called or procs[1].kill.called
+    assert not procs[3].start.called
+    with engine._state_lock:
+        assert len(engine._cpu_processes) == 0
+
+
+def test_mid_spawn_stop_halts_remaining_workers_and_leaves_no_orphans():
+    """Calling stop_test() mid-spawn must track/terminate already-started workers and abort remaining spawns."""
+    from unittest.mock import MagicMock
+
+    engine = StressTestEngine()
+    procs = []
+    for _ in range(6):
+        p = MagicMock()
+        p.is_alive.return_value = True
+        procs.append(p)
+
+    def stop_on_second_start():
+        engine.stop_test()
+
+    procs[1].start.side_effect = stop_on_second_start
+    completed = []
+
+    with patch("hwscan.core.stress_test.os.cpu_count", return_value=6), \
+         patch("hwscan.core.stress_test.mp.Process", side_effect=procs), \
+         patch.object(engine, "_ram_worker") as mock_ram, \
+         patch.object(engine, "get_cpu_temperature", return_value=50.0), \
+         patch.object(engine, "get_gpu_temperature", return_value=50.0), \
+         patch("hwscan.core.stress_test.psutil.cpu_percent", return_value=10.0):
+        engine.start_test(duration_seconds=10, test_cpu=True, test_ram=True, test_disk=False, test_gpu=False, on_completion=completed.append)
+        t0 = time.time()
+        while (engine.is_running or not completed) and (time.time() - t0) < 3.0:
+            time.sleep(0.05)
+
+    assert procs[0].terminate.called
+    assert procs[1].terminate.called
+    # Subsequent workers after mid-spawn stop must not be started
+    for p in procs[2:]:
+        assert not p.start.called
+    assert not mock_ram.called
+    with engine._state_lock:
+        assert len(engine._cpu_processes) == 0
+
+
+def test_main_module_import_has_no_startup_hook_side_effects():
+    """Importing hwscan.__main__ must not execute DPI or crash hooks; they must live under main()."""
+    import ast
+    import hwscan.__main__ as m
+
+    assert hasattr(m, "main") and callable(m.main)
+    with open(m.__file__, "r", encoding="utf-8") as f:
+        tree = ast.parse(f.read(), filename=m.__file__)
+
+    top_level_calls = [
+        node for node in tree.body
+        if not isinstance(node, (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.If))
+        and not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str))
+    ]
+    # Top-level non-import/non-docstring executable statements outside main() / if __name__ == '__main__' must be empty
+    assert len(top_level_calls) == 0
+    for node in tree.body:
+        if isinstance(node, ast.If):
+            # Only the __main__ entry guard is allowed at module top level
+            assert "main" in ast.dump(node.test)
+
+    import importlib
+    with patch("hwscan.core.governance.is_feature_allowed", side_effect=AssertionError("Called on import!")):
+        importlib.reload(m)
+

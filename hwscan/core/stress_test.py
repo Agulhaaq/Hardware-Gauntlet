@@ -32,6 +32,20 @@ def _cpu_worker_process(stop_event: Any) -> None:
         time.sleep(0.001)
 
 
+def _terminate_process_list(processes: List[Any]) -> None:
+    """Terminate and force-kill any live worker processes in the list."""
+    for p in processes:
+        try:
+            if p.is_alive():
+                p.terminate()
+                p.join(timeout=0.2)
+                if p.is_alive():
+                    p.kill()
+                    p.join(timeout=0.1)
+        except Exception:
+            pass
+
+
 class StressTestEngine:
     """Manages multi-component hardware stress testing and live telemetry reporting."""
 
@@ -327,16 +341,7 @@ class StressTestEngine:
                     self._mp_stop_event.set()
                 except Exception:
                     pass
-            for p in self._cpu_processes:
-                try:
-                    if p.is_alive():
-                        p.terminate()
-                        p.join(timeout=0.2)
-                        if p.is_alive():
-                            p.kill()
-                            p.join(timeout=0.1)
-                except Exception:
-                    pass
+            _terminate_process_list(self._cpu_processes)
             self._cpu_processes.clear()
             self._is_running = False
             mt = self._master_thread
@@ -576,38 +581,70 @@ class StressTestEngine:
         mp_stop = None
 
         # 1. Launch CPU workers (all logical cores) bypassing GIL via multiprocessing
-        if test_cpu:
+        if test_cpu and not stop_ev.is_set():
             cpu_count = os.cpu_count() or 4
+            started_processes: List[Any] = []
             try:
                 mp_stop = mp.Event()
-                for _ in range(cpu_count):
-                    p = mp.Process(target=_cpu_worker_process, args=(mp_stop,), daemon=True)
-                    p.start()
-                    cpu_processes.append(p)
                 with self._state_lock:
-                    self._cpu_processes = list(cpu_processes)
                     self._mp_stop_event = mp_stop
-            except Exception:
-                # Threading fallback for environments where process spawning is restricted
+                    self._cpu_processes.clear()
                 for _ in range(cpu_count):
-                    t = threading.Thread(target=self._cpu_worker, args=(stop_ev,), daemon=True)
-                    t.start()
-                    threads.append(t)
+                    if stop_ev.is_set():
+                        break
+                    p = mp.Process(target=_cpu_worker_process, args=(mp_stop,), daemon=True)
+                    with self._state_lock:
+                        if stop_ev.is_set():
+                            break
+                        self._cpu_processes.append(p)
+                        cpu_processes.append(p)
+                    try:
+                        p.start()
+                        started_processes.append(p)
+                    except Exception:
+                        with self._state_lock:
+                            if p in self._cpu_processes:
+                                self._cpu_processes.remove(p)
+                        if p in cpu_processes:
+                            cpu_processes.remove(p)
+                        raise
+                    if stop_ev.is_set():
+                        break
+            except Exception:
+                if mp_stop is not None:
+                    try:
+                        mp_stop.set()
+                    except Exception:
+                        pass
+                _terminate_process_list(started_processes)
+                cpu_processes.clear()
+                mp_stop = None
+                with self._state_lock:
+                    self._cpu_processes.clear()
+                    self._mp_stop_event = None
+                # Threading fallback for environments where process spawning is restricted
+                if not stop_ev.is_set():
+                    for _ in range(cpu_count):
+                        if stop_ev.is_set():
+                            break
+                        t = threading.Thread(target=self._cpu_worker, args=(stop_ev,), daemon=True)
+                        t.start()
+                        threads.append(t)
 
         # 2. Launch RAM worker
-        if test_ram:
+        if test_ram and not stop_ev.is_set():
             t = threading.Thread(target=self._ram_worker, args=(ram_mb, stop_ev), daemon=True)
             t.start()
             threads.append(t)
 
         # 3. Launch Disk worker
-        if test_disk:
+        if test_disk and not stop_ev.is_set():
             t = threading.Thread(target=self._disk_worker, args=(stop_ev,), daemon=True)
             t.start()
             threads.append(t)
 
         # 4. Launch GPU VRAM worker
-        if test_gpu:
+        if test_gpu and not stop_ev.is_set():
             t = threading.Thread(target=self._gpu_worker, args=(gpu_vram_mb, stop_ev), daemon=True)
             t.start()
             threads.append(t)
@@ -702,14 +739,11 @@ class StressTestEngine:
                 mp_stop.set()
             except Exception:
                 pass
-        for p in cpu_processes:
+        _terminate_process_list(cpu_processes)
+        for t in threads:
             try:
-                if p.is_alive():
-                    p.terminate()
-                    p.join(timeout=0.2)
-                    if p.is_alive():
-                        p.kill()
-                        p.join(timeout=0.1)
+                if t.is_alive():
+                    t.join(timeout=1.0)
             except Exception:
                 pass
         with self._state_lock:
