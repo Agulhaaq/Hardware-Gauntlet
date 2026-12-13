@@ -11,6 +11,7 @@ Tests:
 import os
 import sys
 import tempfile
+from types import SimpleNamespace
 import pytest
 from unittest.mock import MagicMock, patch
 
@@ -57,15 +58,34 @@ def test_optimize_ssd_trim_governance_and_elevation():
     assert "skipped" in res["message"].lower()
     assert any("GOVERNANCE" in m for m in logs)
 
-    # Test 2: governance allows, but non-admin
-    logs.clear()
+    # Test 2: governance allows, but non-admin (Windows and Linux branches)
+    fake_usage = SimpleNamespace(total=500 * 1024**3, free=250 * 1024**3, percent=50.0)
     set_runtime_override("allow_ssd_retrim_dispatch", True)
-    with patch("hwscan.core.hardware_health.is_admin", return_value=False):
+
+    logs.clear()
+    with (
+        patch("hwscan.core.hardware_health.get_current_os", return_value="windows"),
+        patch("hwscan.core.hardware_health.psutil.disk_usage", return_value=fake_usage),
+        patch("hwscan.core.hardware_health.run_command", return_value="DisableDeleteNotify = 0"),
+        patch("hwscan.core.hardware_health.is_admin", return_value=False),
+    ):
         res = optimize_ssd_trim(log_fn=logs.append)
         assert res["success"] is True
         assert res["retrim_dispatched"] is False
         assert "skipped" in res["message"].lower()
         assert any("Elevation required" in m for m in logs)
+
+    logs.clear()
+    with (
+        patch("hwscan.core.hardware_health.get_current_os", return_value="linux"),
+        patch("hwscan.core.hardware_health.psutil.disk_usage", return_value=fake_usage),
+        patch("hwscan.core.hardware_health.is_admin", return_value=False),
+    ):
+        res = optimize_ssd_trim(log_fn=logs.append)
+        assert res["success"] is True
+        assert res["retrim_dispatched"] is False
+        assert "skipped" in res["message"].lower()
+        assert "root privileges" in res["message"].lower()
 
 
 def test_clean_developer_caches_does_not_spawn_frozen_exe():
