@@ -39,6 +39,10 @@ class StressTestEngine:
         self._is_running = False
         self._state_lock = threading.Lock()
         self._stop_event = threading.Event()
+        self._active_run_id = 0
+        self._master_thread: Optional[threading.Thread] = None
+        self._killed_by_switch = False
+        self._stopped_by_user = False
         self._cpu_processes: List[Any] = []
         self._mp_stop_event: Optional[Any] = None
         self._telemetry_callback: Optional[Callable[[Dict[str, Any]], None]] = None
@@ -238,42 +242,85 @@ class StressTestEngine:
                         "thermal_aborted": False,
                     })
                 return
-        except Exception:
-            pass
+        except Exception as ex:
+            if on_completion:
+                on_completion({
+                    "status": "disabled",
+                    "message": f"Hardware stress testing blocked: governance check failed ({ex}).",
+                    "passed": False,
+                    "thermal_aborted": False,
+                })
+            return
 
         duration_seconds = max(1, duration_seconds)
+        prev_thread: Optional[threading.Thread] = None
         with self._state_lock:
             if self._is_running:
                 return
+            if self._master_thread is not None and self._master_thread.is_alive():
+                prev_thread = self._master_thread
+
+        if prev_thread is not None:
+            prev_thread.join(timeout=3.0)
+
+        with self._state_lock:
+            if self._is_running or (self._master_thread is not None and self._master_thread.is_alive()):
+                return
             self._is_running = True
+            self._active_run_id += 1
+            run_id = self._active_run_id
+            run_stop_event = threading.Event()
+            self._stop_event = run_stop_event
+            self._killed_by_switch = False
+            self._stopped_by_user = False
+            self._telemetry_callback = on_telemetry
+            self._completion_callback = on_completion
+            self._ram_errors = 0
+            self._disk_write_speed = 0.0
+            self._disk_read_speed = 0.0
+            self._gpu_errors = 0
+            self._gpu_tested_mb = 0
+            self._gpu_backend = "None"
+            self._overheat_ticks = 0
+            self._emergency_thermal_aborted = False
 
-        try:
-            register_killable_worker(self.stop_test)
-        except Exception:
-            pass
+            try:
+                register_killable_worker(self.stop_test)
+            except Exception as ex:
+                self._is_running = False
+                if on_completion:
+                    on_completion({
+                        "status": "disabled",
+                        "message": f"Hardware stress testing blocked: kill-switch registration failed ({ex}).",
+                        "passed": False,
+                        "thermal_aborted": False,
+                    })
+                return
 
-        self._stop_event.clear()
-        self._telemetry_callback = on_telemetry
-        self._completion_callback = on_completion
-        self._ram_errors = 0
-        self._disk_write_speed = 0.0
-        self._disk_read_speed = 0.0
-        self._gpu_errors = 0
-        self._gpu_tested_mb = 0
-        self._gpu_backend = "None"
-        self._overheat_ticks = 0
-        self._emergency_thermal_aborted = False
+            master_thread = threading.Thread(
+                target=self._run_master,
+                args=(duration_seconds, test_cpu, test_ram, test_disk, test_gpu, ram_mb, gpu_vram_mb, run_stop_event, run_id),
+                daemon=True
+            )
+            self._master_thread = master_thread
 
-        master_thread = threading.Thread(
-            target=self._run_master,
-            args=(duration_seconds, test_cpu, test_ram, test_disk, test_gpu, ram_mb, gpu_vram_mb),
-            daemon=True
-        )
         master_thread.start()
 
     def stop_test(self) -> None:
         """Signal all stress workers to stop immediately."""
+        killed = False
+        try:
+            from hwscan.core.governance import is_kill_switch_active
+            killed = is_kill_switch_active()
+        except Exception:
+            killed = True
+
+        mt: Optional[threading.Thread] = None
         with self._state_lock:
+            if killed:
+                self._killed_by_switch = True
+            elif self._is_running or (self._master_thread is not None and self._master_thread.is_alive()):
+                self._stopped_by_user = True
             self._stop_event.set()
             if self._mp_stop_event is not None:
                 try:
@@ -292,18 +339,23 @@ class StressTestEngine:
                     pass
             self._cpu_processes.clear()
             self._is_running = False
+            mt = self._master_thread
             try:
                 from hwscan.core.governance import unregister_killable_worker
                 unregister_killable_worker(self.stop_test)
             except Exception:
                 pass
 
-    def _cpu_worker(self) -> None:
-        """Worker thread fallback for maxing out a CPU core with mathematical load."""
-        _cpu_worker_process(self._stop_event)
+        if mt is not None and mt is not threading.current_thread() and mt.is_alive():
+            mt.join(timeout=3.0)
 
-    def _ram_worker(self, target_mb: int) -> None:
+    def _cpu_worker(self, stop_event: Optional[threading.Event] = None) -> None:
+        """Worker thread fallback for maxing out a CPU core with mathematical load."""
+        _cpu_worker_process(stop_event or self._stop_event)
+
+    def _ram_worker(self, target_mb: int, stop_event: Optional[threading.Event] = None) -> None:
         """Allocates memory, writes alternating bit patterns, and verifies checksum integrity."""
+        ev = stop_event or self._stop_event
         try:
             chunk_size = 16 * 1024 * 1024  # 16 MB chunks
             num_chunks = max(1, (target_mb * 1024 * 1024) // chunk_size)
@@ -311,24 +363,24 @@ class StressTestEngine:
 
             buffers = []
             for _ in range(num_chunks):
-                if self._stop_event.is_set():
+                if ev.is_set():
                     break
                 buffers.append(bytearray(chunk_size))
 
             pat_idx = 0
-            while not self._stop_event.is_set():
+            while not ev.is_set():
                 pat = patterns[pat_idx % len(patterns)]
                 pat_idx += 1
 
                 # Write phase
                 for buf in buffers:
-                    if self._stop_event.is_set():
+                    if ev.is_set():
                         break
                     buf[:] = pat
 
                 # Verify phase
                 for buf in buffers:
-                    if self._stop_event.is_set():
+                    if ev.is_set():
                         break
                     if buf != pat:
                         self._ram_errors += 1
@@ -339,8 +391,9 @@ class StressTestEngine:
         except Exception:
             pass
 
-    def _disk_worker(self) -> None:
+    def _disk_worker(self, stop_event: Optional[threading.Event] = None) -> None:
         """Benchmarks sequential disk write and read throughput."""
+        ev = stop_event or self._stop_event
         test_dir = tempfile.gettempdir()
         test_file = os.path.join(test_dir, f"hwgauntlet_benchmark_{os.getpid()}.dat")
         test_size_mb = 128
@@ -351,27 +404,27 @@ class StressTestEngine:
             t0 = time.time()
             with open(test_file, "wb") as f:
                 for _ in range(test_size_mb):
-                    if self._stop_event.is_set():
+                    if ev.is_set():
                         break
                     f.write(chunk)
                 f.flush()
                 os.fsync(f.fileno())
             w_time = time.time() - t0
-            if w_time > 0 and not self._stop_event.is_set():
+            if w_time > 0 and not ev.is_set():
                 self._disk_write_speed = round(test_size_mb / w_time, 1)
 
             # 2. Read benchmark
-            if not self._stop_event.is_set() and os.path.exists(test_file):
+            if not ev.is_set() and os.path.exists(test_file):
                 t1 = time.time()
                 with open(test_file, "rb") as f:
                     while True:
-                        if self._stop_event.is_set():
+                        if ev.is_set():
                             break
                         data = f.read(1024 * 1024)
                         if not data:
                             break
                 r_time = time.time() - t1
-                if r_time > 0 and not self._stop_event.is_set():
+                if r_time > 0 and not ev.is_set():
                     self._disk_read_speed = round(test_size_mb / r_time, 1)
         except Exception:
             pass
@@ -382,8 +435,9 @@ class StressTestEngine:
                 except Exception:
                     pass
 
-    def _gpu_worker(self, target_mb: int) -> None:
+    def _gpu_worker(self, target_mb: int, stop_event: Optional[threading.Event] = None) -> None:
         """Allocates GPU VRAM, writes bit patterns, and verifies memory integrity."""
+        ev = stop_event or self._stop_event
         cl = None
         try:
             if sys.platform == "win32":
@@ -448,7 +502,7 @@ class StressTestEngine:
                 chunk_size = 32 * 1024 * 1024
                 num_chunks = max(1, min(16, (target_mb * 1024 * 1024) // chunk_size))
                 for _ in range(num_chunks):
-                    if self._stop_event.is_set():
+                    if ev.is_set():
                         break
                     buf = cl.clCreateBuffer(ctx, 1, chunk_size, None, ctypes.byref(err))
                     if buf and err.value == 0:
@@ -461,13 +515,13 @@ class StressTestEngine:
                 read_buffer = (ctypes.c_char * chunk_size)()
 
                 pat_idx = 0
-                while not self._stop_event.is_set():
+                while not ev.is_set():
                     pat = test_patterns[pat_idx % len(test_patterns)]
                     pat_idx += 1
                     raw_pat = (ctypes.c_char * chunk_size).from_buffer_copy(pat)
 
                     for buf in buffers:
-                        if self._stop_event.is_set():
+                        if ev.is_set():
                             break
                         cl.clEnqueueWriteBuffer(queue, buf, 1, 0, chunk_size, raw_pat, 0, None, None)
                         cl.clEnqueueReadBuffer(queue, buf, 1, 0, chunk_size, read_buffer, 0, None, None)
@@ -497,14 +551,26 @@ class StressTestEngine:
         if cl is None:
             self._gpu_backend = "Compute Sim"
             self._gpu_tested_mb = min(target_mb, 128)
-            while not self._stop_event.is_set():
+            while not ev.is_set():
                 val = 0.0
                 for i in range(10000):
                     val += math.sin(i) * math.cos(i)
                 time.sleep(0.01)
 
-    def _run_master(self, duration: int, test_cpu: bool, test_ram: bool, test_disk: bool, test_gpu: bool, ram_mb: int, gpu_vram_mb: int) -> None:
+    def _run_master(
+        self,
+        duration: int,
+        test_cpu: bool,
+        test_ram: bool,
+        test_disk: bool,
+        test_gpu: bool,
+        ram_mb: int,
+        gpu_vram_mb: int,
+        stop_event: Optional[threading.Event] = None,
+        run_id: Optional[int] = None,
+    ) -> None:
         """Coordinates active workers and streams telemetry."""
+        stop_ev = stop_event or self._stop_event
         threads = []
         cpu_processes = []
         mp_stop = None
@@ -524,25 +590,25 @@ class StressTestEngine:
             except Exception:
                 # Threading fallback for environments where process spawning is restricted
                 for _ in range(cpu_count):
-                    t = threading.Thread(target=self._cpu_worker, daemon=True)
+                    t = threading.Thread(target=self._cpu_worker, args=(stop_ev,), daemon=True)
                     t.start()
                     threads.append(t)
 
         # 2. Launch RAM worker
         if test_ram:
-            t = threading.Thread(target=self._ram_worker, args=(ram_mb,), daemon=True)
+            t = threading.Thread(target=self._ram_worker, args=(ram_mb, stop_ev), daemon=True)
             t.start()
             threads.append(t)
 
         # 3. Launch Disk worker
         if test_disk:
-            t = threading.Thread(target=self._disk_worker, daemon=True)
+            t = threading.Thread(target=self._disk_worker, args=(stop_ev,), daemon=True)
             t.start()
             threads.append(t)
 
         # 4. Launch GPU VRAM worker
         if test_gpu:
-            t = threading.Thread(target=self._gpu_worker, args=(gpu_vram_mb,), daemon=True)
+            t = threading.Thread(target=self._gpu_worker, args=(gpu_vram_mb, stop_ev), daemon=True)
             t.start()
             threads.append(t)
 
@@ -552,13 +618,15 @@ class StressTestEngine:
         peak_gpu_temp = 0
 
         # Telemetry loop
-        while not self._stop_event.is_set():
+        while not stop_ev.is_set():
             elapsed = time.time() - start_time
             if elapsed >= duration:
                 break
 
             cpu_percent = psutil.cpu_percent(interval=0.5)
             peak_cpu_load = max(peak_cpu_load, cpu_percent)
+            if stop_ev.is_set():
+                break
 
             cpu_temp = self.get_cpu_temperature()
             if cpu_temp is not None:
@@ -579,10 +647,17 @@ class StressTestEngine:
             try:
                 from hwscan.core.governance import is_kill_switch_active, is_feature_allowed
                 if is_kill_switch_active():
+                    with self._state_lock:
+                        self._killed_by_switch = True
+                    stop_ev.set()
                     break
                 allow_thermal_abort = is_feature_allowed("allow_thermal_auto_abort")
             except Exception:
-                allow_thermal_abort = True
+                # Fail closed on governance check failure
+                with self._state_lock:
+                    self._killed_by_switch = True
+                stop_ev.set()
+                break
 
             valid_temps = [float(t) for t in (gpu_temp, cpu_temp) if t is not None]
             effective_temp = max(valid_temps) if valid_temps else None
@@ -621,7 +696,7 @@ class StressTestEngine:
                 self._telemetry_callback(telemetry)
 
         # Signal completion
-        self._stop_event.set()
+        stop_ev.set()
         if mp_stop is not None:
             try:
                 mp_stop.set()
@@ -638,20 +713,46 @@ class StressTestEngine:
             except Exception:
                 pass
         with self._state_lock:
-            self._cpu_processes.clear()
-            self._is_running = False
-            try:
-                from hwscan.core.governance import unregister_killable_worker
-                unregister_killable_worker(self.stop_test)
-            except Exception:
-                pass
+            killed = self._killed_by_switch
+            user_stopped = self._stopped_by_user
+            if not killed:
+                try:
+                    from hwscan.core.governance import is_kill_switch_active
+                    if is_kill_switch_active():
+                        killed = True
+                        self._killed_by_switch = True
+                except Exception:
+                    killed = True
+                    self._killed_by_switch = True
+            is_current_run = (run_id is None or self._active_run_id == run_id)
+            if is_current_run:
+                self._cpu_processes.clear()
+                self._mp_stop_event = None
+                self._is_running = False
+                self._master_thread = None
+                try:
+                    from hwscan.core.governance import unregister_killable_worker
+                    unregister_killable_worker(self.stop_test)
+                except Exception:
+                    pass
 
         total_elapsed = round(time.time() - start_time, 1)
-        stability_passed = (self._ram_errors == 0 and self._gpu_errors == 0 and not self._emergency_thermal_aborted)
+        no_errors = (self._ram_errors == 0 and self._gpu_errors == 0)
         if self._emergency_thermal_aborted:
             status_text = f"ABORTED (THERMAL TRIPWIRE: Exceeded {self.CRITICAL_TEMP_CEILING_C}°C)"
+            stability_passed = False
+        elif killed:
+            status_text = "ABORTED (KILL SWITCH)"
+            stability_passed = False
+        elif user_stopped:
+            status_text = "STOPPED (USER)"
+            stability_passed = False
+        elif no_errors:
+            status_text = "PASSED (STABLE)"
+            stability_passed = True
         else:
-            status_text = "PASSED (STABLE)" if stability_passed else f"FAILED (RAM: {self._ram_errors}, GPU: {self._gpu_errors})"
+            status_text = f"FAILED (RAM: {self._ram_errors}, GPU: {self._gpu_errors})"
+            stability_passed = False
 
         final_summary = {
             "total_elapsed": total_elapsed,
@@ -665,6 +766,9 @@ class StressTestEngine:
             "disk_write_speed": self._disk_write_speed,
             "disk_read_speed": self._disk_read_speed,
             "thermal_emergency_aborted": self._emergency_thermal_aborted,
+            "aborted_by_kill_switch": killed,
+            "stopped_by_user": user_stopped,
+            "passed": stability_passed,
             "stability_status": status_text,
             "is_running": False
         }

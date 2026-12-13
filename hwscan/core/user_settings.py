@@ -89,7 +89,7 @@ def set_setting(key: str, value: Any, config_path: Optional[str] = None) -> bool
         from hwscan.core.governance import is_feature_allowed
         allow_save = is_feature_allowed("allow_settings_disk_save")
     except Exception:
-        allow_save = True
+        allow_save = False
 
     if _EPHEMERAL_MODE or not allow_save:
         _EPHEMERAL_STORE[key] = value
@@ -107,7 +107,7 @@ def save_all_settings(settings: Dict[str, Any], config_path: Optional[str] = Non
         from hwscan.core.governance import is_feature_allowed
         allow_save = is_feature_allowed("allow_settings_disk_save")
     except Exception:
-        allow_save = True
+        allow_save = False
 
     if _EPHEMERAL_MODE or not allow_save:
         _EPHEMERAL_STORE.update(settings)

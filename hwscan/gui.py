@@ -1875,9 +1875,12 @@ class HardwareGauntletGUI:
                     return
 
                 stress_progress["value"] = 100
-                verdict = summary.get("stability_status", "PASSED" if summary.get("passed", True) else "FAILED")
-                dial_cpu.update_value("0.0", 0.0, "COMPLETE")
-                lbl_stress_status.config(text=f"Status: COMPLETED in {summary.get('total_elapsed', 0)}s • Verdict: {verdict}")
+                verdict = summary.get("stability_status", "FAILED")
+                is_aborted = bool(summary.get("aborted_by_kill_switch") or summary.get("thermal_emergency_aborted"))
+                is_stopped = bool(summary.get("stopped_by_user"))
+                dial_state = "ABORTED" if is_aborted else ("STOPPED" if is_stopped else "COMPLETE")
+                dial_cpu.update_value("0.0", 0.0, dial_state)
+                lbl_stress_status.config(text=f"Status: {dial_state} in {summary.get('total_elapsed', 0)}s • Verdict: {verdict}")
                 log_console(f"Torture benchmark finished. Verdict: {verdict}")
                 
                 t_parts = []
@@ -1893,7 +1896,12 @@ class HardwareGauntletGUI:
                     log_console(f"GPU VRAM Tortured: {summary.get('gpu_vram_tested_mb')} MB ({summary.get('gpu_backend')}) | Errors: {summary.get('gpu_vram_errors', 0)}")
                 if summary.get("disk_write_speed", 0) > 0:
                     log_console(f"Disk Sequential Write: {summary.get('disk_write_speed')} MB/s | Read: {summary.get('disk_read_speed')} MB/s")
-                messagebox.showinfo("Stress Test Complete", f"Hardware Torture Benchmark Finished!\n\nVerdict: {verdict}\nPeak CPU Load: {summary.get('peak_cpu_load', 0)}%\n{t_str}\nRAM Bit Errors: {summary.get('ram_errors', 0)}")
+                if is_aborted:
+                    messagebox.showwarning("Stress Test Aborted", f"Hardware Stress Test Aborted!\n\nVerdict: {verdict}\nPeak CPU Load: {summary.get('peak_cpu_load', 0)}%\n{t_str}\nRAM Bit Errors: {summary.get('ram_errors', 0)}")
+                elif is_stopped:
+                    messagebox.showinfo("Stress Test Stopped", f"Hardware Stress Test Stopped Before Completion.\n\nVerdict: {verdict}\nPeak CPU Load: {summary.get('peak_cpu_load', 0)}%\n{t_str}\nRAM Bit Errors: {summary.get('ram_errors', 0)}")
+                else:
+                    messagebox.showinfo("Stress Test Complete", f"Hardware Torture Benchmark Finished!\n\nVerdict: {verdict}\nPeak CPU Load: {summary.get('peak_cpu_load', 0)}%\n{t_str}\nRAM Bit Errors: {summary.get('ram_errors', 0)}")
             root.after(0, update)
 
         def start_stress():

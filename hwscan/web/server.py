@@ -465,7 +465,11 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
                 self._write_body(b'{"error": "Service Unavailable - Master Kill Switch Active"}')
                 return
         except Exception:
-            pass
+            self.send_response(503)
+            self._send_security_headers("application/json; charset=utf-8")
+            self.end_headers()
+            self._write_body(b'{"error": "Service Unavailable - Governance Check Failed"}')
+            return
 
         if not self._check_rate_limit():
             self.send_response(429)
@@ -649,8 +653,9 @@ def start_server(
             print("[!] GOVERNANCE: Embedded web server is disabled by manual governance policy (allow_embedded_web_server=False or kill switch active).")
             print("[!] To enable, edit controls.json or run: python scripts/manual_control.py set allow_embedded_web_server on")
             return
-    except Exception:
-        pass
+    except Exception as ex:
+        print(f"[!] GOVERNANCE: Refusing to start web server because governance check failed ({ex}).")
+        return
 
     if require_auth and not auth_token:
         auth_token = secrets.token_hex(16)

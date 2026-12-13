@@ -205,3 +205,155 @@ def test_standalone_cli_script_execution():
     assert res.returncode == 0
     assert "HARDWARE GAUNTLET - MANUAL GOVERNANCE & CONTROL STATUS" in res.stdout
     assert "allow_stress_engine" in res.stdout
+
+
+def test_stress_stopped_by_kill_switch_reports_aborted_never_passed():
+    """Stopped runs halted by Master Kill Switch must report ABORTED (KILL SWITCH), never PASSED."""
+    from unittest.mock import patch
+    from hwscan.core.stress_test import StressTestEngine
+
+    engine = StressTestEngine()
+    results = []
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cfg_file = os.path.join(tmpdir, "kill_verdict_controls.json")
+        save_control_setting("allow_stress_engine", True, config_path=cfg_file)
+        os.environ["HARDWARE_GAUNTLET_CONTROLS"] = cfg_file
+        try:
+            with patch.object(engine, "get_cpu_temperature", return_value=50.0), \
+                 patch.object(engine, "get_gpu_temperature", return_value=50.0), \
+                 patch("hwscan.core.stress_test.psutil.cpu_percent", return_value=15.0):
+                engine.start_test(
+                    duration_seconds=30,
+                    test_cpu=False,
+                    test_ram=False,
+                    test_disk=False,
+                    test_gpu=False,
+                    on_completion=results.append,
+                )
+                time.sleep(0.1)
+                trigger_kill_switch(config_path=cfg_file, source="test")
+                t0 = time.time()
+                while not results and (time.time() - t0) < 3.0:
+                    time.sleep(0.05)
+        finally:
+            resume_from_kill_switch(config_path=cfg_file, source="test")
+            os.environ.pop("HARDWARE_GAUNTLET_CONTROLS", None)
+
+    assert len(results) == 1
+    assert results[0]["stability_status"] == "ABORTED (KILL SWITCH)"
+    assert "PASSED" not in results[0]["stability_status"]
+    assert results[0].get("passed") is False
+
+
+def test_stress_stopped_by_user_reports_stopped_never_passed():
+    """Runs stopped manually by stop_test() must report STOPPED (USER), never PASSED."""
+    from unittest.mock import patch
+    from hwscan.core.stress_test import StressTestEngine
+
+    engine = StressTestEngine()
+    results = []
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cfg_file = os.path.join(tmpdir, "stop_verdict_controls.json")
+        save_control_setting("allow_stress_engine", True, config_path=cfg_file)
+        os.environ["HARDWARE_GAUNTLET_CONTROLS"] = cfg_file
+        try:
+            with patch.object(engine, "get_cpu_temperature", return_value=50.0), \
+                 patch.object(engine, "get_gpu_temperature", return_value=50.0), \
+                 patch("hwscan.core.stress_test.psutil.cpu_percent", return_value=15.0):
+                engine.start_test(
+                    duration_seconds=30,
+                    test_cpu=False,
+                    test_ram=False,
+                    test_disk=False,
+                    test_gpu=False,
+                    on_completion=results.append,
+                )
+                time.sleep(0.1)
+                engine.stop_test()
+                t0 = time.time()
+                while not results and (time.time() - t0) < 3.0:
+                    time.sleep(0.05)
+        finally:
+            os.environ.pop("HARDWARE_GAUNTLET_CONTROLS", None)
+
+    assert len(results) == 1
+    assert results[0]["stability_status"] == "STOPPED (USER)"
+    assert "PASSED" not in results[0]["stability_status"]
+    assert results[0].get("passed") is False
+
+
+def test_stress_single_active_run_across_stop_and_restart():
+    """Rapid stop_test() + start_test() must never allow two master loops to run concurrently."""
+    from unittest.mock import patch
+    from hwscan.core.stress_test import StressTestEngine
+
+    engine = StressTestEngine()
+    active_threads = set()
+    concurrent_peak = [0]
+    in_flight = [0]
+    lock = threading.Lock()
+
+    def slow_cpu_percent(interval=None):
+        tid = threading.get_ident()
+        with lock:
+            active_threads.add(tid)
+            in_flight[0] += 1
+            concurrent_peak[0] = max(concurrent_peak[0], in_flight[0])
+        time.sleep(0.25)
+        with lock:
+            in_flight[0] -= 1
+        return 10.0
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cfg_file = os.path.join(tmpdir, "single_run_controls.json")
+        save_control_setting("allow_stress_engine", True, config_path=cfg_file)
+        os.environ["HARDWARE_GAUNTLET_CONTROLS"] = cfg_file
+        try:
+            with patch.object(engine, "get_cpu_temperature", return_value=50.0), \
+                 patch.object(engine, "get_gpu_temperature", return_value=50.0), \
+                 patch("hwscan.core.stress_test.psutil.cpu_percent", side_effect=slow_cpu_percent):
+                engine.start_test(duration_seconds=5, test_cpu=False, test_ram=False, test_disk=False, test_gpu=False)
+                time.sleep(0.05)
+                engine.stop_test()
+                engine.start_test(duration_seconds=5, test_cpu=False, test_ram=False, test_disk=False, test_gpu=False)
+                time.sleep(0.5)
+                assert concurrent_peak[0] == 1
+                assert engine.stop_test in __import__("hwscan.core.governance", fromlist=["_REGISTERED_KILL_CALLBACKS"])._REGISTERED_KILL_CALLBACKS
+                engine.stop_test()
+        finally:
+            os.environ.pop("HARDWARE_GAUNTLET_CONTROLS", None)
+
+
+def test_governance_check_errors_fail_closed(tmp_path):
+    """If governance checks raise exceptions, protected operations must fail closed."""
+    from unittest.mock import patch
+    from hwscan.core.stress_test import StressTestEngine
+    from hwscan.core.sensor_logger import SensorFlightRecorder
+    from hwscan.core.user_settings import set_setting
+    from hwscan.web.server import start_server
+
+    with patch("hwscan.core.governance.is_feature_allowed", side_effect=RuntimeError("governance error")):
+        # 1. StressTestEngine blocks
+        eng = StressTestEngine()
+        completed = []
+        eng.start_test(duration_seconds=5, test_cpu=False, test_ram=False, test_disk=False, test_gpu=False, on_completion=completed.append)
+        assert not eng.is_running
+        assert completed and completed[0]["status"] == "disabled" and completed[0]["passed"] is False
+
+        # 2. SensorFlightRecorder blocks
+        rec = SensorFlightRecorder()
+        csv_p = str(tmp_path / "blocked.csv")
+        rec.start(csv_p)
+        assert not rec.is_recording
+        assert not os.path.exists(csv_p)
+
+        # 3. user_settings fails closed (ephemeral, no disk write)
+        cfg_p = str(tmp_path / "settings.json")
+        set_setting("theme", "light", config_path=cfg_p)
+        assert not os.path.exists(cfg_p)
+
+        # 4. Web server refuses to bind
+        with patch("hwscan.web.server.ThreadedHTTPServer") as mock_srv:
+            start_server(host="127.0.0.1", port=0)
+            mock_srv.assert_not_called()
+

@@ -54,7 +54,7 @@ class SensorFlightRecorder:
             if is_kill_switch_active() or not is_feature_allowed("allow_flight_recorder"):
                 return
         except Exception:
-            pass
+            return
 
         with self._lock:
             if self._is_recording:
@@ -88,7 +88,7 @@ class SensorFlightRecorder:
 
     def _record_loop(self, interval: float) -> None:
         def _fallback_kill_check(config_path: Optional[str] = None) -> bool:
-            return False
+            return True
 
         try:
             from hwscan.core.governance import is_kill_switch_active
