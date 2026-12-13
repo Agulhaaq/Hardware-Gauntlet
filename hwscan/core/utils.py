@@ -115,3 +115,18 @@ def get_current_os() -> str:
     if p == "linux":
         return "linux"
     return p
+
+
+def parse_wmi_thermal_temperatures(raw_output: str) -> Optional[float]:
+    """Parse one or more ACPI tenths-of-Kelvin WMI lines and return the hottest valid Celsius temperature."""
+    if not raw_output:
+        return None
+    valid_temps: List[float] = []
+    for line in raw_output.splitlines():
+        tok = line.strip()
+        if not tok or not tok.isdigit():
+            continue
+        celsius = (int(tok) - 2732) / 10.0
+        if 10.0 < celsius < 125.0:
+            valid_temps.append(round(celsius, 1))
+    return max(valid_temps) if valid_temps else None

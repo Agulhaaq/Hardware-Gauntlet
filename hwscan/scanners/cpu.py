@@ -11,7 +11,7 @@ except ImportError:
 
 from hwscan.scanners.base import BaseScanner
 from hwscan.core.models import CPUInfo
-from hwscan.core.utils import run_command, run_powershell_json, format_bytes
+from hwscan.core.utils import run_command, run_powershell_json, format_bytes, parse_wmi_thermal_temperatures
 
 
 class CPUScanner(BaseScanner):
@@ -142,11 +142,9 @@ class CPUScanner(BaseScanner):
                      "Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue | Select-Object -ExpandProperty CurrentTemperature"],
                     timeout=3
                 )
-                if out and out.strip().isdigit():
-                    k = int(out.strip())
-                    c = (k - 2732) / 10.0
-                    if 10 < c < 120:
-                        info.temperature_c = round(c, 1)
+                parsed_temp = parse_wmi_thermal_temperatures(out)
+                if parsed_temp is not None:
+                    info.temperature_c = parsed_temp
         except Exception:
             pass
 

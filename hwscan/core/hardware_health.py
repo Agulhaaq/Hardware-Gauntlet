@@ -12,7 +12,7 @@ from typing import Dict, Any, Callable, Optional
 
 import psutil
 
-from hwscan.core.utils import format_bytes, get_current_os, run_command, is_admin
+from hwscan.core.utils import format_bytes, get_current_os, run_command, is_admin, parse_wmi_thermal_temperatures
 
 
 def audit_thermal_health(
@@ -60,12 +60,9 @@ def audit_thermal_health(
                      "Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue | Select-Object -ExpandProperty CurrentTemperature"],
                     timeout=5
                 )
-                if out and out.isdigit():
-                    # Kelvin * 10 to Celsius: (K - 2732) / 10
-                    k = int(out)
-                    c = (k - 2732) / 10.0
-                    if 10 < c < 120:
-                        cpu_temp = c
+                parsed_temp = parse_wmi_thermal_temperatures(out)
+                if parsed_temp is not None:
+                    cpu_temp = parsed_temp
             except Exception:
                 pass
 

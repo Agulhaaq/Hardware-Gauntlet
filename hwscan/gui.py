@@ -1847,12 +1847,16 @@ class HardwareGauntletGUI:
                 gpu_temp = t.get("gpu_temp")
                 cpu_temp = t.get("cpu_temp")
                 eff_temp = max(filter(lambda x: x is not None, [gpu_temp, cpu_temp]), default=None)
+                thermal_unmonitored = (t.get("thermal_protection_status") == "UNMONITORED")
                 if eff_temp is not None:
                     t_pct = min(100.0, (eff_temp / 100.0) * 100.0)
-                    status_str = "NOMINAL" if eff_temp < 75 else ("WARM" if eff_temp < 85 else "CRITICAL")
+                    if thermal_unmonitored:
+                        status_str = "UNMONITORED"
+                    else:
+                        status_str = "NOMINAL" if eff_temp < 75 else ("WARM" if eff_temp < 85 else "CRITICAL")
                     dial_thermal.update_value(str(int(round(eff_temp))), t_pct, status_str)
                 else:
-                    dial_thermal.update_value("NORM", progress, "PASS")
+                    dial_thermal.update_value("N/A", 0.0, "UNMONITORED")
 
                 extra_stat = ""
                 if t.get("gpu_vram_tested_mb", 0) > 0:
@@ -1874,11 +1878,22 @@ class HardwareGauntletGUI:
                     messagebox.showwarning("Stress Test Disabled", msg)
                     return
 
+                if summary.get("status") == "confirmation_required":
+                    stress_progress["value"] = 0
+                    dial_cpu.update_value("0.0", 0.0, "STANDBY")
+                    dial_thermal.update_value("N/A", 0.0, "UNMONITORED")
+                    msg = summary.get("message", "Thermal sensors are unreadable for selected components.")
+                    lbl_stress_status.config(text=f"Status: UNMONITORED • {msg}")
+                    log_console(f"[THERMAL GUARD] {msg}")
+                    messagebox.showwarning("Thermal Sensor Required", msg)
+                    return
+
                 stress_progress["value"] = 100
                 verdict = summary.get("stability_status", "FAILED")
                 is_aborted = bool(summary.get("aborted_by_kill_switch") or summary.get("thermal_emergency_aborted"))
                 is_stopped = bool(summary.get("stopped_by_user"))
-                dial_state = "ABORTED" if is_aborted else ("STOPPED" if is_stopped else "COMPLETE")
+                is_unmonitored = bool(summary.get("thermal_protection_status") == "UNMONITORED" or "UNMONITORED" in verdict)
+                dial_state = "ABORTED" if is_aborted else ("STOPPED" if is_stopped else ("UNMONITORED" if is_unmonitored else "COMPLETE"))
                 dial_cpu.update_value("0.0", 0.0, dial_state)
                 lbl_stress_status.config(text=f"Status: {dial_state} in {summary.get('total_elapsed', 0)}s • Verdict: {verdict}")
                 log_console(f"Torture benchmark finished. Verdict: {verdict}")
@@ -1900,6 +1915,8 @@ class HardwareGauntletGUI:
                     messagebox.showwarning("Stress Test Aborted", f"Hardware Stress Test Aborted!\n\nVerdict: {verdict}\nPeak CPU Load: {summary.get('peak_cpu_load', 0)}%\n{t_str}\nRAM Bit Errors: {summary.get('ram_errors', 0)}")
                 elif is_stopped:
                     messagebox.showinfo("Stress Test Stopped", f"Hardware Stress Test Stopped Before Completion.\n\nVerdict: {verdict}\nPeak CPU Load: {summary.get('peak_cpu_load', 0)}%\n{t_str}\nRAM Bit Errors: {summary.get('ram_errors', 0)}")
+                elif is_unmonitored:
+                    messagebox.showwarning("Stress Test Unmonitored", f"Hardware Stress Test Ran Without Full Thermal Protection!\n\nVerdict: {verdict}\nPeak CPU Load: {summary.get('peak_cpu_load', 0)}%\n{t_str}\nRAM Bit Errors: {summary.get('ram_errors', 0)}")
                 else:
                     messagebox.showinfo("Stress Test Complete", f"Hardware Torture Benchmark Finished!\n\nVerdict: {verdict}\nPeak CPU Load: {summary.get('peak_cpu_load', 0)}%\n{t_str}\nRAM Bit Errors: {summary.get('ram_errors', 0)}")
             root.after(0, update)
@@ -1936,6 +1953,24 @@ class HardwareGauntletGUI:
                 messagebox.showwarning("Selection Required", "Please select at least one subsystem to stress test.")
                 return
 
+            confirm_unmonitored = False
+            probe = self.stress_engine.check_thermal_monitoring(test_cpu=c_on, test_gpu=g_on)
+            if probe["unmonitored_components"]:
+                comps = ", ".join(probe["unmonitored_components"])
+                cap = self.stress_engine.UNMONITORED_MAX_DURATION_SECONDS
+                ok_unmon = messagebox.askyesno(
+                    "Unmonitored Thermal Warning",
+                    f"Temperature sensors could not be read for: {comps}.\n\n"
+                    f"Automatic overheating protection is NOT active for those components. "
+                    f"If you proceed, runtime will be hard-capped at {cap}s and reported as UNMONITORED.\n\n"
+                    "Continue without full thermal protection?"
+                )
+                if not ok_unmon:
+                    log_console(f"Stress test cancelled: unreadable temperature for {comps}.")
+                    return
+                confirm_unmonitored = True
+                dur = min(dur, cap)
+
             set_setting("stress_gpu", g_on)
 
             btn_start_stress.set_state(tk.DISABLED)
@@ -1953,7 +1988,8 @@ class HardwareGauntletGUI:
                 ram_mb=1024,
                 gpu_vram_mb=256,
                 on_telemetry=on_stress_telemetry,
-                on_completion=on_stress_complete
+                on_completion=on_stress_complete,
+                confirm_unmonitored=confirm_unmonitored,
             )
 
         def stop_stress():

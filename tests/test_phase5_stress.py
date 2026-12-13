@@ -51,25 +51,26 @@ def test_stress_engine_stop_and_cleanup():
     engine = StressTestEngine()
     telemetry = []
 
-    engine.start_test(
-        duration_seconds=10,
-        test_cpu=True,
-        test_ram=True,
-        test_disk=False,
-        test_gpu=False,
-        ram_mb=64,
-        on_telemetry=telemetry.append
-    )
+    with patch.object(engine, "get_cpu_temperature", return_value=55.0):
+        engine.start_test(
+            duration_seconds=10,
+            test_cpu=True,
+            test_ram=True,
+            test_disk=False,
+            test_gpu=False,
+            ram_mb=64,
+            on_telemetry=telemetry.append
+        )
 
-    # Let it start
-    time.sleep(0.6)
-    assert engine.is_running
-    
-    # Trigger stop
-    engine.stop_test()
-    time.sleep(0.4)
-    assert not engine.is_running
-    assert len(engine._cpu_processes) == 0
+        # Let it start
+        time.sleep(0.6)
+        assert engine.is_running
+        
+        # Trigger stop
+        engine.stop_test()
+        time.sleep(0.4)
+        assert not engine.is_running
+        assert len(engine._cpu_processes) == 0
 
 
 def test_stress_engine_disk_worker_cleanup():
@@ -148,20 +149,21 @@ def test_stress_engine_telemetry_keys():
     telemetry_records = []
     completed = []
 
-    engine.start_test(
-        duration_seconds=2,
-        test_cpu=True,
-        test_ram=True,
-        test_disk=True,
-        test_gpu=False,
-        ram_mb=64,
-        on_telemetry=telemetry_records.append,
-        on_completion=completed.append
-    )
+    with patch.object(engine, "get_cpu_temperature", return_value=55.0):
+        engine.start_test(
+            duration_seconds=2,
+            test_cpu=True,
+            test_ram=True,
+            test_disk=True,
+            test_gpu=False,
+            ram_mb=64,
+            on_telemetry=telemetry_records.append,
+            on_completion=completed.append
+        )
 
-    t0 = time.time()
-    while engine.is_running and time.time() - t0 < 4:
-        time.sleep(0.3)
+        t0 = time.time()
+        while engine.is_running and time.time() - t0 < 4:
+            time.sleep(0.3)
 
     assert len(telemetry_records) >= 1
     t = telemetry_records[0]
@@ -279,4 +281,171 @@ def test_main_module_import_has_no_startup_hook_side_effects():
     import importlib
     with patch("hwscan.core.governance.is_feature_allowed", side_effect=AssertionError("Called on import!")):
         importlib.reload(m)
+
+
+def test_unreadable_component_judged_separately_requires_confirmation():
+    """Each tested thermal component (CPU/GPU) is checked separately; unreadable temp requires confirmation."""
+    engine = StressTestEngine()
+
+    # Case 1: CPU temp unreadable while GPU temp IS readable -> must still block when test_cpu=True
+    res_cpu = []
+    with patch.object(engine, "get_cpu_temperature", return_value=None), \
+         patch.object(engine, "get_gpu_temperature", return_value=50):
+        engine.start_test(
+            duration_seconds=30,
+            test_cpu=True,
+            test_ram=False,
+            test_disk=False,
+            test_gpu=True,
+            confirm_unmonitored=False,
+            on_completion=res_cpu.append,
+        )
+    assert not engine.is_running
+    assert len(res_cpu) == 1
+    assert res_cpu[0]["status"] == "confirmation_required"
+    assert "CPU" in res_cpu[0]["unmonitored_components"]
+    assert res_cpu[0]["passed"] is False
+
+    # Case 2: GPU temp unreadable while CPU temp IS readable -> must still block when test_gpu=True
+    res_gpu = []
+    with patch.object(engine, "get_cpu_temperature", return_value=52.0), \
+         patch.object(engine, "get_gpu_temperature", return_value=None):
+        engine.start_test(
+            duration_seconds=30,
+            test_cpu=True,
+            test_ram=False,
+            test_disk=False,
+            test_gpu=True,
+            confirm_unmonitored=False,
+            on_completion=res_gpu.append,
+        )
+    assert not engine.is_running
+    assert len(res_gpu) == 1
+    assert res_gpu[0]["status"] == "confirmation_required"
+    assert "GPU" in res_gpu[0]["unmonitored_components"]
+    assert res_gpu[0]["passed"] is False
+
+
+def test_unmonitored_confirmed_caps_at_15s_and_reports_unmonitored_never_passed():
+    """Confirmed unmonitored run must cap duration at 15s and report UNMONITORED, never PASSED."""
+    engine = StressTestEngine()
+    telemetry = []
+    completed = []
+    fake_now = [1000.0]
+
+    def adv_time():
+        fake_now[0] += 5.0
+        return fake_now[0]
+
+    with patch.object(engine, "get_cpu_temperature", return_value=None), \
+         patch.object(engine, "get_gpu_temperature", return_value=50), \
+         patch("hwscan.core.stress_test.psutil.cpu_percent", return_value=20.0), \
+         patch("hwscan.core.stress_test.mp.Process"), \
+         patch("hwscan.core.stress_test.os.cpu_count", return_value=1), \
+         patch("hwscan.core.stress_test.time.time", side_effect=adv_time):
+        engine.start_test(
+            duration_seconds=60,
+            test_cpu=True,
+            test_ram=False,
+            test_disk=False,
+            test_gpu=False,
+            confirm_unmonitored=True,
+            on_telemetry=telemetry.append,
+            on_completion=completed.append,
+        )
+        t0 = 0
+        while not completed and t0 < 60:
+            time.sleep(0.05)
+            t0 += 1
+
+    assert len(completed) == 1
+    assert telemetry and telemetry[0]["duration"] <= 15
+    assert "UNMONITORED" in completed[0]["stability_status"]
+    assert "PASSED" not in completed[0]["stability_status"]
+    assert completed[0]["passed"] is False
+    assert completed[0]["thermal_protection_status"] == "UNMONITORED"
+
+
+def test_frozen_sensor_detected_only_after_30s_into_load():
+    """Sensor is treated as frozen only if unchanged from pre-load baseline through 30s into load."""
+    # Subcase A: 25s load with constant 48.0 C -> NOT frozen yet, passes cleanly
+    eng_short = StressTestEngine()
+    comp_short = []
+    t_short = [100.0]
+
+    def tick_short():
+        val = t_short[0]
+        t_short[0] += 5.0
+        return val
+
+    with patch.object(eng_short, "get_cpu_temperature", return_value=48.0), \
+         patch.object(eng_short, "get_gpu_temperature", return_value=None), \
+         patch("hwscan.core.stress_test.mp.Process"), \
+         patch("hwscan.core.stress_test.os.cpu_count", return_value=1), \
+         patch("hwscan.core.stress_test.psutil.cpu_percent", return_value=50.0), \
+         patch("hwscan.core.stress_test.time.time", side_effect=tick_short):
+        eng_short.start_test(duration_seconds=25, test_cpu=True, test_ram=False, test_disk=False, test_gpu=False, on_completion=comp_short.append)
+        # Wait briefly with real wall clock since mocked time steps 5s per call
+        for _ in range(40):
+            if comp_short:
+                break
+            time.sleep(0.05)
+
+    assert len(comp_short) == 1
+    assert "PASSED" in comp_short[0]["stability_status"]
+
+    # Subcase B: 40s load with constant 48.0 C -> detected frozen once elapsed >= 30s
+    eng_frozen = StressTestEngine()
+    comp_frozen = []
+    t_frozen = [200.0]
+
+    def tick_frozen():
+        val = t_frozen[0]
+        t_frozen[0] += 5.0
+        return val
+
+    with patch.object(eng_frozen, "get_cpu_temperature", return_value=48.0), \
+         patch.object(eng_frozen, "get_gpu_temperature", return_value=None), \
+         patch("hwscan.core.stress_test.mp.Process"), \
+         patch("hwscan.core.stress_test.os.cpu_count", return_value=1), \
+         patch("hwscan.core.stress_test.psutil.cpu_percent", return_value=50.0), \
+         patch("hwscan.core.stress_test.time.time", side_effect=tick_frozen):
+        eng_frozen.start_test(duration_seconds=40, test_cpu=True, test_ram=False, test_disk=False, test_gpu=False, on_completion=comp_frozen.append)
+        for _ in range(40):
+            if comp_frozen:
+                break
+            time.sleep(0.05)
+
+    assert len(comp_frozen) == 1
+    assert comp_frozen[0]["thermal_protection_status"] == "UNMONITORED"
+    assert "UNMONITORED" in comp_frozen[0]["stability_status"]
+    assert "PASSED" not in comp_frozen[0]["stability_status"]
+    assert comp_frozen[0]["passed"] is False
+
+    # Subcase C: changes once from 48.0 -> 52.0 before 30s, then stays 52.0 past 30s -> NOT frozen
+    eng_moved = StressTestEngine()
+    comp_moved = []
+    t_moved = [300.0]
+    temps_seq = iter([48.0, 48.0, 52.0, 52.0, 52.0, 52.0, 52.0, 52.0, 52.0, 52.0])
+
+    def tick_moved():
+        val = t_moved[0]
+        t_moved[0] += 5.0
+        return val
+
+    with patch.object(eng_moved, "get_cpu_temperature", side_effect=lambda: next(temps_seq, 52.0)), \
+         patch.object(eng_moved, "get_gpu_temperature", return_value=None), \
+         patch("hwscan.core.stress_test.mp.Process"), \
+         patch("hwscan.core.stress_test.os.cpu_count", return_value=1), \
+         patch("hwscan.core.stress_test.psutil.cpu_percent", return_value=50.0), \
+         patch("hwscan.core.stress_test.time.time", side_effect=tick_moved):
+        eng_moved.start_test(duration_seconds=35, test_cpu=True, test_ram=False, test_disk=False, test_gpu=False, on_completion=comp_moved.append)
+        for _ in range(40):
+            if comp_moved:
+                break
+            time.sleep(0.05)
+
+    assert len(comp_moved) == 1
+    assert "PASSED" in comp_moved[0]["stability_status"]
+
 

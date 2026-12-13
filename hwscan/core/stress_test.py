@@ -18,6 +18,7 @@ import re
 import multiprocessing as mp
 from typing import Dict, Any, Callable, Optional, List
 import psutil
+from hwscan.core.utils import parse_wmi_thermal_temperatures
 
 
 def _cpu_worker_process(stop_event: Any) -> None:
@@ -69,6 +70,8 @@ class StressTestEngine:
         self._gpu_backend = "None"
         self.CRITICAL_TEMP_CEILING_C = 96.0
         self.MAX_OVERHEAT_TICKS = 3
+        self.UNMONITORED_MAX_DURATION_SECONDS = 15
+        self.FROZEN_SENSOR_THRESHOLD_SECONDS = 30.0
         self._overheat_ticks = 0
         self._emergency_thermal_aborted = False
         self._last_cpu_temp_time = 0.0
@@ -117,14 +120,11 @@ class StressTestEngine:
                     text=True,
                     timeout=2
                 ).strip()
-                if out and out.isdigit():
-                    raw_kelvin = int(out)
-                    c = (raw_kelvin - 2732) / 10.0
-                    if 10.0 < c < 125.0:
-                        self._cached_cpu_temp = c
-                        return c
-                else:
-                    self._wmi_cpu_temp_available = False
+                parsed_temp = parse_wmi_thermal_temperatures(out)
+                if parsed_temp is not None:
+                    self._cached_cpu_temp = parsed_temp
+                    return parsed_temp
+                self._wmi_cpu_temp_available = False
             except Exception:
                 self._wmi_cpu_temp_available = False
 
@@ -232,6 +232,27 @@ class StressTestEngine:
 
         return None
 
+    def check_thermal_monitoring(
+        self,
+        test_cpu: bool = True,
+        test_gpu: bool = False,
+    ) -> Dict[str, Any]:
+        """Probe temperature availability separately for each thermally stressed component."""
+        self._last_cpu_temp_time = 0.0
+        cpu_temp = self.get_cpu_temperature() if test_cpu else None
+        gpu_temp = self.get_gpu_temperature() if test_gpu else None
+        unmonitored: List[str] = []
+        if test_cpu and cpu_temp is None:
+            unmonitored.append("CPU")
+        if test_gpu and gpu_temp is None:
+            unmonitored.append("GPU")
+        return {
+            "cpu_temp": cpu_temp,
+            "gpu_temp": gpu_temp,
+            "unmonitored_components": unmonitored,
+            "all_monitored": len(unmonitored) == 0,
+        }
+
     def start_test(
         self,
         duration_seconds: int = 30,
@@ -242,7 +263,8 @@ class StressTestEngine:
         ram_mb: int = 1024,
         gpu_vram_mb: int = 256,
         on_telemetry: Optional[Callable[[Dict[str, Any]], None]] = None,
-        on_completion: Optional[Callable[[Dict[str, Any]], None]] = None
+        on_completion: Optional[Callable[[Dict[str, Any]], None]] = None,
+        confirm_unmonitored: bool = False,
     ) -> None:
         """Start hardware stress test across selected subsystems in background threads."""
         try:
@@ -266,7 +288,29 @@ class StressTestEngine:
                 })
             return
 
+        probe = self.check_thermal_monitoring(test_cpu=test_cpu, test_gpu=test_gpu)
+        unmonitored = probe["unmonitored_components"]
+        if unmonitored and not confirm_unmonitored:
+            comps = ", ".join(unmonitored)
+            if on_completion:
+                on_completion({
+                    "status": "confirmation_required",
+                    "thermal_protection_status": "UNMONITORED",
+                    "unmonitored_components": list(unmonitored),
+                    "message": (
+                        f"Thermal sensor unavailable for: {comps}. "
+                        f"Explicit confirmation required; unmonitored stress tests are capped at {self.UNMONITORED_MAX_DURATION_SECONDS}s."
+                    ),
+                    "passed": False,
+                    "thermal_emergency_aborted": False,
+                    "thermal_aborted": False,
+                    "stability_status": f"UNMONITORED ({'/'.join(unmonitored)}): Confirmation required",
+                })
+            return
+
         duration_seconds = max(1, duration_seconds)
+        if unmonitored:
+            duration_seconds = min(duration_seconds, self.UNMONITORED_MAX_DURATION_SECONDS)
         prev_thread: Optional[threading.Thread] = None
         with self._state_lock:
             if self._is_running:
@@ -313,7 +357,7 @@ class StressTestEngine:
 
             master_thread = threading.Thread(
                 target=self._run_master,
-                args=(duration_seconds, test_cpu, test_ram, test_disk, test_gpu, ram_mb, gpu_vram_mb, run_stop_event, run_id),
+                args=(duration_seconds, test_cpu, test_ram, test_disk, test_gpu, ram_mb, gpu_vram_mb, run_stop_event, run_id, probe),
                 daemon=True
             )
             self._master_thread = master_thread
@@ -573,9 +617,18 @@ class StressTestEngine:
         gpu_vram_mb: int,
         stop_event: Optional[threading.Event] = None,
         run_id: Optional[int] = None,
+        initial_probe: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Coordinates active workers and streams telemetry."""
         stop_ev = stop_event or self._stop_event
+        probe = initial_probe or self.check_thermal_monitoring(test_cpu=test_cpu, test_gpu=test_gpu)
+        init_cpu = probe.get("cpu_temp")
+        init_gpu = probe.get("gpu_temp")
+        unmonitored_components = set(probe.get("unmonitored_components", []))
+        frozen_components: set[str] = set()
+        cpu_changed = False
+        gpu_changed = False
+        effective_duration = min(duration, self.UNMONITORED_MAX_DURATION_SECONDS) if unmonitored_components else duration
         threads = []
         cpu_processes = []
         mp_stop = None
@@ -657,7 +710,7 @@ class StressTestEngine:
         # Telemetry loop
         while not stop_ev.is_set():
             elapsed = time.time() - start_time
-            if elapsed >= duration:
+            if elapsed >= effective_duration:
                 break
 
             cpu_percent = psutil.cpu_percent(interval=0.5)
@@ -679,6 +732,30 @@ class StressTestEngine:
 
             freq = psutil.cpu_freq()
             curr_freq_mhz = freq.current if freq else 0.0
+
+            # Track per-component thermal availability and 30s frozen-sensor threshold
+            elapsed_post = time.time() - start_time
+            if test_cpu:
+                if cpu_temp is None:
+                    unmonitored_components.add("CPU")
+                    effective_duration = min(effective_duration, self.UNMONITORED_MAX_DURATION_SECONDS)
+                elif init_cpu is not None and cpu_temp != init_cpu:
+                    cpu_changed = True
+
+            if test_gpu:
+                if gpu_temp is None:
+                    unmonitored_components.add("GPU")
+                    effective_duration = min(effective_duration, self.UNMONITORED_MAX_DURATION_SECONDS)
+                elif init_gpu is not None and gpu_temp != init_gpu:
+                    gpu_changed = True
+
+            if elapsed_post >= self.FROZEN_SENSOR_THRESHOLD_SECONDS:
+                if test_cpu and init_cpu is not None and not cpu_changed:
+                    frozen_components.add("CPU")
+                    unmonitored_components.add("CPU")
+                if test_gpu and init_gpu is not None and not gpu_changed:
+                    frozen_components.add("GPU")
+                    unmonitored_components.add("GPU")
 
             # Emergency Thermal Watchdog & Kill Switch Check
             try:
@@ -706,10 +783,11 @@ class StressTestEngine:
             else:
                 self._overheat_ticks = 0
 
+            thermal_status = "UNMONITORED" if unmonitored_components else "MONITORED"
             telemetry = {
-                "elapsed": round(elapsed, 1),
-                "duration": duration,
-                "progress_percent": min(100.0, round((elapsed / duration) * 100, 1)),
+                "elapsed": round(elapsed_post, 1),
+                "duration": effective_duration,
+                "progress_percent": min(100.0, round((elapsed_post / max(1, effective_duration)) * 100, 1)),
                 "cpu_percent": cpu_percent,
                 "peak_cpu_load": peak_cpu_load,
                 "cpu_freq_mhz": curr_freq_mhz,
@@ -726,11 +804,17 @@ class StressTestEngine:
                 "disk_write_speed": self._disk_write_speed,
                 "disk_read_speed": self._disk_read_speed,
                 "thermal_emergency_aborted": self._emergency_thermal_aborted,
+                "thermal_protection_status": thermal_status,
+                "unmonitored_components": sorted(unmonitored_components),
+                "frozen_components": sorted(frozen_components),
                 "is_running": True
             }
 
             if self._telemetry_callback:
                 self._telemetry_callback(telemetry)
+
+            if frozen_components:
+                break
 
         # Signal completion
         stop_ev.set()
@@ -772,6 +856,8 @@ class StressTestEngine:
 
         total_elapsed = round(time.time() - start_time, 1)
         no_errors = (self._ram_errors == 0 and self._gpu_errors == 0)
+        thermal_unmonitored = bool(unmonitored_components or frozen_components)
+        thermal_status = "UNMONITORED" if thermal_unmonitored else "MONITORED"
         if self._emergency_thermal_aborted:
             status_text = f"ABORTED (THERMAL TRIPWIRE: Exceeded {self.CRITICAL_TEMP_CEILING_C}°C)"
             stability_passed = False
@@ -781,12 +867,17 @@ class StressTestEngine:
         elif user_stopped:
             status_text = "STOPPED (USER)"
             stability_passed = False
-        elif no_errors:
-            status_text = "PASSED (STABLE)"
-            stability_passed = True
-        else:
+        elif not no_errors:
             status_text = f"FAILED (RAM: {self._ram_errors}, GPU: {self._gpu_errors})"
             stability_passed = False
+        elif thermal_unmonitored:
+            comps_lbl = "/".join(sorted(unmonitored_components))
+            suffix = ": FROZEN SENSOR" if frozen_components else ""
+            status_text = f"UNMONITORED ({comps_lbl}{suffix})"
+            stability_passed = False
+        else:
+            status_text = "PASSED (STABLE)"
+            stability_passed = True
 
         final_summary = {
             "total_elapsed": total_elapsed,
@@ -800,6 +891,9 @@ class StressTestEngine:
             "disk_write_speed": self._disk_write_speed,
             "disk_read_speed": self._disk_read_speed,
             "thermal_emergency_aborted": self._emergency_thermal_aborted,
+            "thermal_protection_status": thermal_status,
+            "unmonitored_components": sorted(unmonitored_components),
+            "frozen_components": sorted(frozen_components),
             "aborted_by_kill_switch": killed,
             "stopped_by_user": user_stopped,
             "passed": stability_passed,
