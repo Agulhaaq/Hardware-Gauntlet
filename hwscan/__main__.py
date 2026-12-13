@@ -22,10 +22,6 @@ if is_feature_allowed("allow_crash_auto_dump"):
     from hwscan.core.crash_reporter import setup_global_exception_hooks
     setup_global_exception_hooks()
 
-if is_feature_allowed("allow_patch_auto_loader"):
-    from hwscan.core.update_channel import init_patch_loader
-    init_patch_loader()
-
 from hwscan.cli import main
 
 if __name__ == "__main__":

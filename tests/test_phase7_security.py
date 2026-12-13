@@ -15,7 +15,6 @@ from unittest.mock import patch
 from hwscan.scanners.security import SecurityScanner
 from hwscan.core.system_info import HardwareScannerEngine
 from hwscan.core.stress_test import StressTestEngine
-from hwscan.core.update_channel import download_and_apply_patch, ChannelManifest
 
 
 def test_zero_network_traffic_during_scan_and_stress():
@@ -55,20 +54,6 @@ def test_security_scanner_windows_registry_checks():
         assert info.tpm_present is True
         assert info.tpm_ready is True
         assert info.tpm_version is not None and "2.0" in info.tpm_version
-
-
-def test_patch_path_traversal_prevention(tmp_path):
-    """Verify download_and_apply_patch rejects malicious traversal version strings."""
-    malicious_manifest = ChannelManifest(
-        channel="stable",
-        version="../../../../../evil",
-        patch_url="https://example.com/patch.zip",
-        patch_sha256="abc"
-    )
-
-    success, msg = download_and_apply_patch(malicious_manifest, temp_dir=str(tmp_path))
-    assert success is False
-    assert "Invalid or unsafe version string" in msg or "boundary" in msg
 
 
 def test_zero_shell_true_in_codebase():

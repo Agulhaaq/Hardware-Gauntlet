@@ -14,7 +14,6 @@ import time
 import socket
 import secrets
 import threading
-import tempfile
 import urllib.request
 import urllib.error
 import pytest
@@ -32,11 +31,6 @@ from hwscan.reporters.json_reporter import JSONReporter
 from hwscan.reporters.markdown import MarkdownReporter
 from hwscan.reporters.csv_reporter import CSVReporter
 from hwscan.reporters.bundle import DiagnosticBundleReporter
-from hwscan.core.update_channel import (
-    check_for_updates, download_and_apply_patch, ChannelManifest,
-    create_patch_bundle, apply_patch_bundle, rollback_patch,
-    get_current_channel, set_current_channel
-)
 from hwscan.core.user_settings import (
     get_setting, set_setting, save_all_settings,
     set_ephemeral_mode, is_ephemeral_mode
@@ -262,21 +256,6 @@ def test_regression_html_reporter_anonymizes_all_table_data():
     assert "<REDACTED>" in html_output
 
 
-def test_regression_update_channel_rejects_non_https_schemes():
-    """SEC-P1-05: Update channel manifest checks must enforce HTTPS and reject http:// or file://."""
-    # HTTP rejection
-    ok, manifest, msg = check_for_updates(custom_manifest_url="http://insecure.site/patch.json")
-    assert ok is False
-    assert manifest is None
-    assert "Only HTTPS is permitted" in msg
-
-    # file:// rejection
-    ok, manifest, msg = check_for_updates(custom_manifest_url="file:///C:/Windows/win.ini")
-    assert ok is False
-    assert manifest is None
-    assert "Only HTTPS is permitted" in msg
-
-
 def test_regression_bundle_environment_metadata_scrubs_user_paths():
     """PRIV-P1-06: Bundle reporter environment metadata must scrub username paths when anonymizing."""
     bundle_reporter = DiagnosticBundleReporter()
@@ -432,27 +411,6 @@ def test_regression_web_server_rejects_unsupported_http_methods_with_405(test_se
         assert exc_info.value.headers.get("X-Content-Type-Options") == "nosniff"
 
 
-def test_regression_update_channel_rejects_zip_slip_traversal(tmp_path):
-    """ADV-12: Patch bundle extraction must abort on zip entries attempting directory traversal."""
-    import zipfile
-    import hashlib
-
-    malicious_zip = str(tmp_path / "slip.zip")
-    with zipfile.ZipFile(malicious_zip, "w") as zf:
-        zf.writestr("../../evil_payload.txt", "pwned")
-
-    hasher = hashlib.sha256()
-    with open(malicious_zip, "rb") as f:
-        hasher.update(f.read())
-    sha = hasher.hexdigest()
-
-    target_dir = str(tmp_path / "patch_dest")
-    success, msg = apply_patch_bundle(malicious_zip, expected_sha256=sha, target_dir=target_dir)
-
-    assert success is False
-    assert "traversal" in msg.lower()
-
-
 # ==============================================================================
 # SECTION 2: CRITICAL-FLOW TESTS
 # ==============================================================================
@@ -521,42 +479,6 @@ def test_critical_flow_settings_persistence_roundtrip_and_ephemeral_isolation(tm
     # Reset ephemeral mode
     set_ephemeral_mode(False)
     assert is_ephemeral_mode() is False
-
-
-def test_critical_flow_update_channel_switching_and_patch_lifecycle(tmp_path):
-    """Update Channel Flow: Switch channel preference, create patch package, verify and rollback."""
-    cfg_path = str(tmp_path / "channel_flow.json")
-
-    # Channel switching
-    assert set_current_channel("beta", config_path=cfg_path) is True
-    assert get_current_channel(config_path=cfg_path) == "beta"
-
-    # Create dummy patch
-    src_dir = tmp_path / "patch_src"
-    src_dir.mkdir()
-    (src_dir / "__init__.py").write_text("# patch", encoding="utf-8")
-    out_patch = str(tmp_path / "test_patch.zip")
-
-    manifest = create_patch_bundle(
-        source_dir=str(src_dir),
-        output_zip=out_patch,
-        channel="beta",
-        version="1.0.1",
-        notes=["Critical security update"]
-    )
-    assert os.path.exists(out_patch)
-    assert manifest.version == "1.0.1"
-
-    # Apply patch
-    dest_dir = str(tmp_path / "active_patch")
-    applied, msg = apply_patch_bundle(out_patch, manifest.patch_sha256, target_dir=dest_dir)
-    assert applied is True
-    assert os.path.exists(dest_dir)
-
-    # Rollback patch
-    rolled_back, rb_msg = rollback_patch(target_dir=dest_dir)
-    assert rolled_back is True
-    assert not os.path.exists(dest_dir)
 
 
 # ==============================================================================
@@ -658,22 +580,6 @@ def test_edge_case_duplicate_submissions_and_rapid_invocations():
     assert len(results) == 8
     # All threads received the identical cached instance
     assert all(r is initial_report for r in results)
-
-
-def test_regression_patch_download_path_traversal_blocked():
-    """Security: Path traversal attempt in manifest.version is rejected."""
-    malicious_manifest = ChannelManifest(
-        version="../../traversal_exploit",
-        channel="stable",
-        release_date="2026-10-17",
-        min_app_version="1.0.0",
-        patch_url="https://example.com/patch.zip",
-        patch_sha256="abc123"
-    )
-    with tempfile.TemporaryDirectory() as t_dir:
-        success, msg = download_and_apply_patch(malicious_manifest, temp_dir=t_dir)
-        assert not success
-        assert "Invalid or unsafe version" in msg or "escapes temporary directory" in msg
 
 
 def test_regression_http_head_method_suppresses_body(test_server):
