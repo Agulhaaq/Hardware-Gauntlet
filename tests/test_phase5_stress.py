@@ -521,3 +521,140 @@ def test_gpu_thermal_sensor_rejects_cpu_coretemp_and_accepts_gpu_sensors(monkeyp
     assert engine.get_gpu_temperature() == 62
 
 
+def test_run_master_exception_cleans_up_and_reports_error(monkeypatch):
+    """If an exception occurs inside _run_master, workers/threads/callbacks must still tear down cleanly."""
+    from unittest.mock import MagicMock
+    from hwscan.core import governance
+
+    engine = StressTestEngine()
+    fake_proc = MagicMock()
+    fake_proc.is_alive.return_value = True
+    completed = []
+    unregistered = []
+
+    monkeypatch.setattr("hwscan.core.stress_test.mp.Process", lambda *_a, **_kw: fake_proc)
+    monkeypatch.setattr("hwscan.core.stress_test.os.cpu_count", lambda: 1)
+    monkeypatch.setattr("hwscan.core.stress_test.psutil.cpu_percent", lambda interval=0.5: 25.0)
+    monkeypatch.setattr(engine, "get_cpu_temperature", lambda: 55.0)
+
+    orig_unreg = governance.unregister_killable_worker
+
+    def track_unreg(cb):
+        unregistered.append(cb)
+        return orig_unreg(cb)
+
+    monkeypatch.setattr(governance, "unregister_killable_worker", track_unreg)
+
+    def crashing_telemetry(_data):
+        raise RuntimeError("telemetry callback exploded")
+
+    engine.start_test(
+        duration_seconds=5,
+        test_cpu=True,
+        test_ram=True,
+        test_disk=False,
+        test_gpu=False,
+        ram_mb=16,
+        on_telemetry=crashing_telemetry,
+        on_completion=completed.append,
+    )
+
+    t0 = time.time()
+    while (engine.is_running or not completed) and (time.time() - t0) < 5.0:
+        time.sleep(0.05)
+
+    assert not engine.is_running
+    assert len(engine._cpu_processes) == 0
+    assert fake_proc.terminate.called
+    assert engine.stop_test in unregistered
+    assert len(completed) == 1
+    assert completed[0]["passed"] is False
+    assert "ERROR" in completed[0]["stability_status"]
+    assert "PASSED" not in completed[0]["stability_status"]
+
+
+def test_immediate_restart_does_not_overwrite_previous_run_callback_or_counters(monkeypatch):
+    """Immediate restart when is_running flips False must not steal completion callback or overwrite counters."""
+    import threading
+    from unittest.mock import MagicMock
+
+    engine = StressTestEngine()
+    cb1_results = []
+    cb2_results = []
+
+    fake_proc = MagicMock()
+    fake_proc.is_alive.return_value = False
+    monkeypatch.setattr("hwscan.core.stress_test.mp.Process", lambda *_a, **_kw: fake_proc)
+    monkeypatch.setattr("hwscan.core.stress_test.os.cpu_count", lambda: 1)
+    monkeypatch.setattr("hwscan.core.stress_test.psutil.cpu_percent", lambda interval=0.5: 20.0)
+    monkeypatch.setattr(engine, "get_cpu_temperature", lambda: 52.0)
+
+    # Inject a distinct error count during Run #1 telemetry so we can verify Run #1 reports its own count
+    run_calls = {"n": 0}
+    restarted = threading.Event()
+    real_time = time.time
+
+    def deterministically_racy_time():
+        # If Run #1 flipped is_running=False before invoking its completion callback, pause briefly
+        # after spawning Run #2 on another thread so the buggy ordering hits deterministically.
+        if run_calls["n"] > 0 and not engine.is_running and not restarted.is_set():
+            restarted.set()
+            t2 = threading.Thread(
+                target=lambda: engine.start_test(
+                    duration_seconds=1,
+                    test_cpu=False,
+                    test_ram=False,
+                    test_disk=False,
+                    test_gpu=False,
+                    on_completion=on_comp_2,
+                ),
+                daemon=True,
+            )
+            t2.start()
+            t2.join(timeout=2.0)
+        return real_time()
+
+    monkeypatch.setattr("hwscan.core.stress_test.time.time", deterministically_racy_time)
+
+    def on_tel_1(_data):
+        run_calls["n"] += 1
+        engine._ram_errors = 7
+
+    def on_comp_1(summary):
+        cb1_results.append(summary)
+        if not restarted.is_set():
+            restarted.set()
+            engine.start_test(
+                duration_seconds=1,
+                test_cpu=False,
+                test_ram=False,
+                test_disk=False,
+                test_gpu=False,
+                on_completion=on_comp_2,
+            )
+
+    def on_comp_2(summary):
+        cb2_results.append(summary)
+
+    engine.start_test(
+        duration_seconds=1,
+        test_cpu=False,
+        test_ram=False,
+        test_disk=False,
+        test_gpu=False,
+        on_telemetry=on_tel_1,
+        on_completion=on_comp_1,
+    )
+
+    t0 = real_time()
+    while (len(cb1_results) < 1 or len(cb2_results) < 1) and (real_time() - t0) < 8.0:
+        time.sleep(0.05)
+
+    assert len(cb1_results) == 1, f"Expected 1 result for Run #1, got {len(cb1_results)} (cb2 got {len(cb2_results)})"
+    assert len(cb2_results) == 1, f"Expected 1 result for Run #2, got {len(cb2_results)}"
+    assert cb1_results[0]["ram_errors"] == 7
+    assert cb2_results[0]["ram_errors"] == 0
+    assert "PASSED" in cb2_results[0]["stability_status"]
+    assert "FAILED" in cb1_results[0]["stability_status"]
+
+

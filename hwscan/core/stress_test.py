@@ -16,7 +16,7 @@ import ctypes
 import json
 import re
 import multiprocessing as mp
-from typing import Dict, Any, Callable, Optional, List
+from typing import Dict, Any, Callable, Optional, List, Set
 import psutil
 from hwscan.core.utils import parse_wmi_thermal_temperatures
 
@@ -354,7 +354,7 @@ class StressTestEngine:
 
             master_thread = threading.Thread(
                 target=self._run_master,
-                args=(duration_seconds, test_cpu, test_ram, test_disk, test_gpu, ram_mb, gpu_vram_mb, run_stop_event, run_id, probe),
+                args=(duration_seconds, test_cpu, test_ram, test_disk, test_gpu, ram_mb, gpu_vram_mb, run_stop_event, run_id, probe, on_telemetry, on_completion),
                 daemon=True
             )
             self._master_thread = master_thread
@@ -615,288 +615,323 @@ class StressTestEngine:
         stop_event: Optional[threading.Event] = None,
         run_id: Optional[int] = None,
         initial_probe: Optional[Dict[str, Any]] = None,
+        telemetry_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        completion_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> None:
-        """Coordinates active workers and streams telemetry."""
+        """Coordinates active workers and streams telemetry with fail-safe try/finally teardown."""
         stop_ev = stop_event or self._stop_event
-        probe = initial_probe or self.check_thermal_monitoring(test_cpu=test_cpu, test_gpu=test_gpu)
-        init_cpu = probe.get("cpu_temp")
-        init_gpu = probe.get("gpu_temp")
-        unmonitored_components = set(probe.get("unmonitored_components", []))
-        frozen_components: set[str] = set()
-        cpu_changed = False
-        gpu_changed = False
-        effective_duration = min(duration, self.UNMONITORED_MAX_DURATION_SECONDS) if unmonitored_components else duration
-        threads = []
-        cpu_processes = []
-        mp_stop = None
-
-        # 1. Launch CPU workers (all logical cores) bypassing GIL via multiprocessing
-        if test_cpu and not stop_ev.is_set():
-            cpu_count = os.cpu_count() or 4
-            started_processes: List[Any] = []
-            try:
-                mp_stop = mp.Event()
-                with self._state_lock:
-                    self._mp_stop_event = mp_stop
-                    self._cpu_processes.clear()
-                for _ in range(cpu_count):
-                    if stop_ev.is_set():
-                        break
-                    p = mp.Process(target=_cpu_worker_process, args=(mp_stop,), daemon=True)
-                    with self._state_lock:
-                        if stop_ev.is_set():
-                            break
-                        self._cpu_processes.append(p)
-                        cpu_processes.append(p)
-                    try:
-                        p.start()
-                        started_processes.append(p)
-                    except Exception:
-                        with self._state_lock:
-                            if p in self._cpu_processes:
-                                self._cpu_processes.remove(p)
-                        if p in cpu_processes:
-                            cpu_processes.remove(p)
-                        raise
-                    if stop_ev.is_set():
-                        break
-            except Exception:
-                if mp_stop is not None:
-                    try:
-                        mp_stop.set()
-                    except Exception:
-                        pass
-                _terminate_process_list(started_processes)
-                cpu_processes.clear()
-                mp_stop = None
-                with self._state_lock:
-                    self._cpu_processes.clear()
-                    self._mp_stop_event = None
-                # Threading fallback for environments where process spawning is restricted
-                if not stop_ev.is_set():
-                    for _ in range(cpu_count):
-                        if stop_ev.is_set():
-                            break
-                        t = threading.Thread(target=self._cpu_worker, args=(stop_ev,), daemon=True)
-                        t.start()
-                        threads.append(t)
-
-        # 2. Launch RAM worker
-        if test_ram and not stop_ev.is_set():
-            t = threading.Thread(target=self._ram_worker, args=(ram_mb, stop_ev), daemon=True)
-            t.start()
-            threads.append(t)
-
-        # 3. Launch Disk worker
-        if test_disk and not stop_ev.is_set():
-            t = threading.Thread(target=self._disk_worker, args=(stop_ev,), daemon=True)
-            t.start()
-            threads.append(t)
-
-        # 4. Launch GPU VRAM worker
-        if test_gpu and not stop_ev.is_set():
-            t = threading.Thread(target=self._gpu_worker, args=(gpu_vram_mb, stop_ev), daemon=True)
-            t.start()
-            threads.append(t)
-
+        unmonitored_components: Set[str] = set()
+        frozen_components: Set[str] = set()
+        threads: List[threading.Thread] = []
+        cpu_processes: List[Any] = []
+        mp_stop: Any = None
         start_time = time.time()
         peak_cpu_load = 0.0
         peak_cpu_temp = 0.0
         peak_gpu_temp = 0
+        controller_error: Optional[str] = None
+        final_summary: Optional[Dict[str, Any]] = None
+        with self._state_lock:
+            run_telemetry_cb = telemetry_callback if telemetry_callback is not None else self._telemetry_callback
+            run_completion_cb = completion_callback if completion_callback is not None else self._completion_callback
 
-        # Telemetry loop
-        while not stop_ev.is_set():
-            elapsed = time.time() - start_time
-            if elapsed >= effective_duration:
-                break
+        try:
+            probe = initial_probe or self.check_thermal_monitoring(test_cpu=test_cpu, test_gpu=test_gpu)
+            init_cpu = probe.get("cpu_temp")
+            init_gpu = probe.get("gpu_temp")
+            unmonitored_components = set(probe.get("unmonitored_components", []))
+            cpu_changed = False
+            gpu_changed = False
+            effective_duration = min(duration, self.UNMONITORED_MAX_DURATION_SECONDS) if unmonitored_components else duration
 
-            cpu_percent = psutil.cpu_percent(interval=0.5)
-            peak_cpu_load = max(peak_cpu_load, cpu_percent)
-            if stop_ev.is_set():
-                break
+            # 1. Launch CPU workers (all logical cores) bypassing GIL via multiprocessing
+            if test_cpu and not stop_ev.is_set():
+                cpu_count = os.cpu_count() or 4
+                started_processes: List[Any] = []
+                try:
+                    mp_stop = mp.Event()
+                    with self._state_lock:
+                        self._mp_stop_event = mp_stop
+                        self._cpu_processes.clear()
+                    for _ in range(cpu_count):
+                        if stop_ev.is_set():
+                            break
+                        p = mp.Process(target=_cpu_worker_process, args=(mp_stop,), daemon=True)
+                        with self._state_lock:
+                            if stop_ev.is_set():
+                                break
+                            self._cpu_processes.append(p)
+                            cpu_processes.append(p)
+                        try:
+                            p.start()
+                            started_processes.append(p)
+                        except Exception:
+                            with self._state_lock:
+                                if p in self._cpu_processes:
+                                    self._cpu_processes.remove(p)
+                            if p in cpu_processes:
+                                cpu_processes.remove(p)
+                            raise
+                        if stop_ev.is_set():
+                            break
+                except Exception:
+                    if mp_stop is not None:
+                        try:
+                            mp_stop.set()
+                        except Exception:
+                            pass
+                    _terminate_process_list(started_processes)
+                    cpu_processes.clear()
+                    mp_stop = None
+                    with self._state_lock:
+                        self._cpu_processes.clear()
+                        self._mp_stop_event = None
+                    # Threading fallback for environments where process spawning is restricted
+                    if not stop_ev.is_set():
+                        for _ in range(cpu_count):
+                            if stop_ev.is_set():
+                                break
+                            t = threading.Thread(target=self._cpu_worker, args=(stop_ev,), daemon=True)
+                            t.start()
+                            threads.append(t)
 
-            cpu_temp = self.get_cpu_temperature()
-            if cpu_temp is not None:
-                peak_cpu_temp = max(peak_cpu_temp, cpu_temp)
+            # 2. Launch RAM worker
+            if test_ram and not stop_ev.is_set():
+                t = threading.Thread(target=self._ram_worker, args=(ram_mb, stop_ev), daemon=True)
+                t.start()
+                threads.append(t)
 
-            gpu_temp = self.get_gpu_temperature()
-            if gpu_temp is not None:
-                peak_gpu_temp = max(peak_gpu_temp, gpu_temp)
+            # 3. Launch Disk worker
+            if test_disk and not stop_ev.is_set():
+                t = threading.Thread(target=self._disk_worker, args=(stop_ev,), daemon=True)
+                t.start()
+                threads.append(t)
 
-            gpu_util = self.get_gpu_utilization()
+            # 4. Launch GPU VRAM worker
+            if test_gpu and not stop_ev.is_set():
+                t = threading.Thread(target=self._gpu_worker, args=(gpu_vram_mb, stop_ev), daemon=True)
+                t.start()
+                threads.append(t)
 
-            mem = psutil.virtual_memory()
+            start_time = time.time()
 
-            freq = psutil.cpu_freq()
-            curr_freq_mhz = freq.current if freq else 0.0
+            # Telemetry loop
+            while not stop_ev.is_set():
+                elapsed = time.time() - start_time
+                if elapsed >= effective_duration:
+                    break
 
-            # Track per-component thermal availability and 30s frozen-sensor threshold
-            elapsed_post = time.time() - start_time
-            if test_cpu:
-                if cpu_temp is None:
-                    unmonitored_components.add("CPU")
-                    effective_duration = min(effective_duration, self.UNMONITORED_MAX_DURATION_SECONDS)
-                elif init_cpu is not None and cpu_temp != init_cpu:
-                    cpu_changed = True
+                cpu_percent = psutil.cpu_percent(interval=0.5)
+                peak_cpu_load = max(peak_cpu_load, cpu_percent)
+                if stop_ev.is_set():
+                    break
 
-            if test_gpu:
-                if gpu_temp is None:
-                    unmonitored_components.add("GPU")
-                    effective_duration = min(effective_duration, self.UNMONITORED_MAX_DURATION_SECONDS)
-                elif init_gpu is not None and gpu_temp != init_gpu:
-                    gpu_changed = True
+                cpu_temp = self.get_cpu_temperature()
+                if cpu_temp is not None:
+                    peak_cpu_temp = max(peak_cpu_temp, cpu_temp)
 
-            if elapsed_post >= self.FROZEN_SENSOR_THRESHOLD_SECONDS:
-                if test_cpu and init_cpu is not None and not cpu_changed:
-                    frozen_components.add("CPU")
-                    unmonitored_components.add("CPU")
-                if test_gpu and init_gpu is not None and not gpu_changed:
-                    frozen_components.add("GPU")
-                    unmonitored_components.add("GPU")
+                gpu_temp = self.get_gpu_temperature()
+                if gpu_temp is not None:
+                    peak_gpu_temp = max(peak_gpu_temp, gpu_temp)
 
-            # Emergency Thermal Watchdog & Kill Switch Check
-            try:
-                from hwscan.core.governance import is_kill_switch_active, is_feature_allowed
-                if is_kill_switch_active():
+                gpu_util = self.get_gpu_utilization()
+
+                mem = psutil.virtual_memory()
+
+                freq = psutil.cpu_freq()
+                curr_freq_mhz = freq.current if freq else 0.0
+
+                # Track per-component thermal availability and 30s frozen-sensor threshold
+                elapsed_post = time.time() - start_time
+                if test_cpu:
+                    if cpu_temp is None:
+                        unmonitored_components.add("CPU")
+                        effective_duration = min(effective_duration, self.UNMONITORED_MAX_DURATION_SECONDS)
+                    elif init_cpu is not None and cpu_temp != init_cpu:
+                        cpu_changed = True
+
+                if test_gpu:
+                    if gpu_temp is None:
+                        unmonitored_components.add("GPU")
+                        effective_duration = min(effective_duration, self.UNMONITORED_MAX_DURATION_SECONDS)
+                    elif init_gpu is not None and gpu_temp != init_gpu:
+                        gpu_changed = True
+
+                if elapsed_post >= self.FROZEN_SENSOR_THRESHOLD_SECONDS:
+                    if test_cpu and init_cpu is not None and not cpu_changed:
+                        frozen_components.add("CPU")
+                        unmonitored_components.add("CPU")
+                    if test_gpu and init_gpu is not None and not gpu_changed:
+                        frozen_components.add("GPU")
+                        unmonitored_components.add("GPU")
+
+                # Emergency Thermal Watchdog & Kill Switch Check
+                try:
+                    from hwscan.core.governance import is_kill_switch_active, is_feature_allowed
+                    if is_kill_switch_active():
+                        with self._state_lock:
+                            self._killed_by_switch = True
+                        stop_ev.set()
+                        break
+                    allow_thermal_abort = is_feature_allowed("allow_thermal_auto_abort")
+                except Exception:
+                    # Fail closed on governance check failure
                     with self._state_lock:
                         self._killed_by_switch = True
                     stop_ev.set()
                     break
-                allow_thermal_abort = is_feature_allowed("allow_thermal_auto_abort")
-            except Exception:
-                # Fail closed on governance check failure
-                with self._state_lock:
-                    self._killed_by_switch = True
-                stop_ev.set()
-                break
 
-            valid_temps = [float(t) for t in (gpu_temp, cpu_temp) if t is not None]
-            effective_temp = max(valid_temps) if valid_temps else None
-            if allow_thermal_abort and effective_temp is not None and effective_temp >= self.CRITICAL_TEMP_CEILING_C:
-                self._overheat_ticks += 1
-                if self._overheat_ticks >= self.MAX_OVERHEAT_TICKS:
-                    self._emergency_thermal_aborted = True
+                valid_temps = [float(t) for t in (gpu_temp, cpu_temp) if t is not None]
+                effective_temp = max(valid_temps) if valid_temps else None
+                if allow_thermal_abort and effective_temp is not None and effective_temp >= self.CRITICAL_TEMP_CEILING_C:
+                    self._overheat_ticks += 1
+                    if self._overheat_ticks >= self.MAX_OVERHEAT_TICKS:
+                        self._emergency_thermal_aborted = True
+                        break
+                else:
+                    self._overheat_ticks = 0
+
+                thermal_status = "UNMONITORED" if unmonitored_components else "MONITORED"
+                telemetry = {
+                    "elapsed": round(elapsed_post, 1),
+                    "duration": effective_duration,
+                    "progress_percent": min(100.0, round((elapsed_post / max(1, effective_duration)) * 100, 1)),
+                    "cpu_percent": cpu_percent,
+                    "peak_cpu_load": peak_cpu_load,
+                    "cpu_freq_mhz": curr_freq_mhz,
+                    "cpu_temp": cpu_temp,
+                    "peak_cpu_temp": round(peak_cpu_temp, 1) if peak_cpu_temp > 0 else None,
+                    "gpu_temp": gpu_temp,
+                    "peak_gpu_temp": peak_gpu_temp,
+                    "gpu_util": gpu_util,
+                    "gpu_vram_tested_mb": self._gpu_tested_mb,
+                    "gpu_vram_errors": self._gpu_errors,
+                    "gpu_backend": self._gpu_backend,
+                    "ram_percent": mem.percent,
+                    "ram_errors": self._ram_errors,
+                    "disk_write_speed": self._disk_write_speed,
+                    "disk_read_speed": self._disk_read_speed,
+                    "thermal_emergency_aborted": self._emergency_thermal_aborted,
+                    "thermal_protection_status": thermal_status,
+                    "unmonitored_components": sorted(unmonitored_components),
+                    "frozen_components": sorted(frozen_components),
+                    "is_running": True
+                }
+
+                if run_telemetry_cb:
+                    run_telemetry_cb(telemetry)
+
+                if frozen_components:
                     break
-            else:
-                self._overheat_ticks = 0
-
-            thermal_status = "UNMONITORED" if unmonitored_components else "MONITORED"
-            telemetry = {
-                "elapsed": round(elapsed_post, 1),
-                "duration": effective_duration,
-                "progress_percent": min(100.0, round((elapsed_post / max(1, effective_duration)) * 100, 1)),
-                "cpu_percent": cpu_percent,
-                "peak_cpu_load": peak_cpu_load,
-                "cpu_freq_mhz": curr_freq_mhz,
-                "cpu_temp": cpu_temp,
-                "peak_cpu_temp": round(peak_cpu_temp, 1) if peak_cpu_temp > 0 else None,
-                "gpu_temp": gpu_temp,
-                "peak_gpu_temp": peak_gpu_temp,
-                "gpu_util": gpu_util,
-                "gpu_vram_tested_mb": self._gpu_tested_mb,
-                "gpu_vram_errors": self._gpu_errors,
-                "gpu_backend": self._gpu_backend,
-                "ram_percent": mem.percent,
-                "ram_errors": self._ram_errors,
-                "disk_write_speed": self._disk_write_speed,
-                "disk_read_speed": self._disk_read_speed,
-                "thermal_emergency_aborted": self._emergency_thermal_aborted,
-                "thermal_protection_status": thermal_status,
-                "unmonitored_components": sorted(unmonitored_components),
-                "frozen_components": sorted(frozen_components),
-                "is_running": True
-            }
-
-            if self._telemetry_callback:
-                self._telemetry_callback(telemetry)
-
-            if frozen_components:
-                break
-
-        # Signal completion
-        stop_ev.set()
-        if mp_stop is not None:
-            try:
-                mp_stop.set()
-            except Exception:
-                pass
-        _terminate_process_list(cpu_processes)
-        for t in threads:
-            try:
-                if t.is_alive():
-                    t.join(timeout=1.0)
-            except Exception:
-                pass
-        with self._state_lock:
-            killed = self._killed_by_switch
-            user_stopped = self._stopped_by_user
-            if not killed:
+        except Exception as ex:
+            controller_error = f"{type(ex).__name__}: {ex}" if str(ex) else type(ex).__name__
+        finally:
+            # Stop workers, terminate child processes, and join worker threads BEFORE state reset
+            stop_ev.set()
+            if mp_stop is not None:
                 try:
-                    from hwscan.core.governance import is_kill_switch_active
-                    if is_kill_switch_active():
-                        killed = True
-                        self._killed_by_switch = True
+                    mp_stop.set()
                 except Exception:
-                    killed = True
-                    self._killed_by_switch = True
-            is_current_run = (run_id is None or self._active_run_id == run_id)
-            if is_current_run:
-                self._cpu_processes.clear()
-                self._mp_stop_event = None
-                self._is_running = False
-                self._master_thread = None
+                    pass
+            _terminate_process_list(cpu_processes)
+            for t in threads:
                 try:
-                    from hwscan.core.governance import unregister_killable_worker
-                    unregister_killable_worker(self.stop_test)
+                    if t.is_alive():
+                        t.join(timeout=1.0)
                 except Exception:
                     pass
 
-        total_elapsed = round(time.time() - start_time, 1)
-        no_errors = (self._ram_errors == 0 and self._gpu_errors == 0)
-        thermal_unmonitored = bool(unmonitored_components or frozen_components)
-        thermal_status = "UNMONITORED" if thermal_unmonitored else "MONITORED"
-        if self._emergency_thermal_aborted:
-            status_text = f"ABORTED (THERMAL TRIPWIRE: Exceeded {self.CRITICAL_TEMP_CEILING_C}°C)"
-            stability_passed = False
-        elif killed:
-            status_text = "ABORTED (KILL SWITCH)"
-            stability_passed = False
-        elif user_stopped:
-            status_text = "STOPPED (USER)"
-            stability_passed = False
-        elif not no_errors:
-            status_text = f"FAILED (RAM: {self._ram_errors}, GPU: {self._gpu_errors})"
-            stability_passed = False
-        elif thermal_unmonitored:
-            comps_lbl = "/".join(sorted(unmonitored_components))
-            suffix = ": FROZEN SENSOR" if frozen_components else ""
-            status_text = f"UNMONITORED ({comps_lbl}{suffix})"
-            stability_passed = False
-        else:
-            status_text = "PASSED (STABLE)"
-            stability_passed = True
+            with self._state_lock:
+                is_current_run = (run_id is None or self._active_run_id == run_id)
+                killed = self._killed_by_switch
+                user_stopped = self._stopped_by_user
+                if not killed:
+                    try:
+                        from hwscan.core.governance import is_kill_switch_active
+                        if is_kill_switch_active():
+                            killed = True
+                            self._killed_by_switch = True
+                    except Exception:
+                        killed = True
+                        self._killed_by_switch = True
 
-        final_summary = {
-            "total_elapsed": total_elapsed,
-            "peak_cpu_load": round(peak_cpu_load, 1),
-            "peak_cpu_temp": round(peak_cpu_temp, 1) if peak_cpu_temp > 0 else None,
-            "peak_gpu_temp": peak_gpu_temp if peak_gpu_temp > 0 else None,
-            "ram_errors": self._ram_errors,
-            "gpu_vram_tested_mb": self._gpu_tested_mb,
-            "gpu_vram_errors": self._gpu_errors,
-            "gpu_backend": self._gpu_backend,
-            "disk_write_speed": self._disk_write_speed,
-            "disk_read_speed": self._disk_read_speed,
-            "thermal_emergency_aborted": self._emergency_thermal_aborted,
-            "thermal_protection_status": thermal_status,
-            "unmonitored_components": sorted(unmonitored_components),
-            "frozen_components": sorted(frozen_components),
-            "aborted_by_kill_switch": killed,
-            "stopped_by_user": user_stopped,
-            "passed": stability_passed,
-            "stability_status": status_text,
-            "is_running": False
-        }
+                ram_errors = self._ram_errors
+                gpu_errors = self._gpu_errors
+                gpu_tested_mb = self._gpu_tested_mb
+                gpu_backend = self._gpu_backend
+                disk_write_speed = self._disk_write_speed
+                disk_read_speed = self._disk_read_speed
+                emergency_thermal_aborted = self._emergency_thermal_aborted
 
-        if self._completion_callback:
-            self._completion_callback(final_summary)
+                if is_current_run:
+                    if self._cpu_processes and self._cpu_processes is not cpu_processes:
+                        _terminate_process_list(self._cpu_processes)
+                    self._cpu_processes.clear()
+                    self._mp_stop_event = None
+                    try:
+                        from hwscan.core.governance import unregister_killable_worker
+                        unregister_killable_worker(self.stop_test)
+                    except Exception:
+                        pass
+
+                total_elapsed = round(time.time() - start_time, 1)
+                no_errors = (ram_errors == 0 and gpu_errors == 0 and controller_error is None)
+                thermal_unmonitored = bool(unmonitored_components or frozen_components)
+                thermal_status = "UNMONITORED" if thermal_unmonitored else "MONITORED"
+                if controller_error is not None:
+                    status_text = f"ERROR ({controller_error})"
+                    stability_passed = False
+                elif emergency_thermal_aborted:
+                    status_text = f"ABORTED (THERMAL TRIPWIRE: Exceeded {self.CRITICAL_TEMP_CEILING_C}°C)"
+                    stability_passed = False
+                elif killed:
+                    status_text = "ABORTED (KILL SWITCH)"
+                    stability_passed = False
+                elif user_stopped:
+                    status_text = "STOPPED (USER)"
+                    stability_passed = False
+                elif not no_errors:
+                    status_text = f"FAILED (RAM: {ram_errors}, GPU: {gpu_errors})"
+                    stability_passed = False
+                elif thermal_unmonitored:
+                    comps_lbl = "/".join(sorted(unmonitored_components))
+                    suffix = ": FROZEN SENSOR" if frozen_components else ""
+                    status_text = f"UNMONITORED ({comps_lbl}{suffix})"
+                    stability_passed = False
+                else:
+                    status_text = "PASSED (STABLE)"
+                    stability_passed = True
+
+                final_summary = {
+                    "total_elapsed": total_elapsed,
+                    "peak_cpu_load": round(peak_cpu_load, 1),
+                    "peak_cpu_temp": round(peak_cpu_temp, 1) if peak_cpu_temp > 0 else None,
+                    "peak_gpu_temp": peak_gpu_temp if peak_gpu_temp > 0 else None,
+                    "ram_errors": ram_errors,
+                    "gpu_vram_tested_mb": gpu_tested_mb,
+                    "gpu_vram_errors": gpu_errors,
+                    "gpu_backend": gpu_backend,
+                    "disk_write_speed": disk_write_speed,
+                    "disk_read_speed": disk_read_speed,
+                    "thermal_emergency_aborted": emergency_thermal_aborted,
+                    "thermal_protection_status": thermal_status,
+                    "unmonitored_components": sorted(unmonitored_components),
+                    "frozen_components": sorted(frozen_components),
+                    "aborted_by_kill_switch": killed,
+                    "stopped_by_user": user_stopped,
+                    "error": controller_error,
+                    "passed": stability_passed,
+                    "stability_status": status_text,
+                    "is_running": False
+                }
+
+                # Flip running flags LAST so another thread restarting immediately cannot mutate this run's summary/callback
+                if is_current_run:
+                    self._is_running = False
+                    self._master_thread = None
+
+        if run_completion_cb and final_summary is not None:
+            try:
+                run_completion_cb(final_summary)
+            except Exception:
+                pass
