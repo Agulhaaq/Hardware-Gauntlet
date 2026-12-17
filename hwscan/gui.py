@@ -213,6 +213,12 @@ POWERSHELL_CLEANUP_COMMANDS: Dict[str, str] = {
 
 def execute_powershell_cleanup(script: str, timeout: int = 60) -> Tuple[int, str, str]:
     """Execute a powershell cleanup command silently without console flashing and return (returncode, stdout, stderr)."""
+    try:
+        from hwscan.core.governance import is_kill_switch_active
+        if is_kill_switch_active():
+            return 1, "", "Blocked: Master Kill Switch is active."
+    except Exception as ex:
+        return 1, "", f"Blocked: Governance check failed ({ex})."
     if sys.platform != "win32":
         return 0, "PowerShell cleanup requires Windows environment.", ""
     try:
@@ -966,6 +972,20 @@ class HardwareGauntletGUI:
         self.anonymize_export = bool(get_setting("anonymize_export", False))
         self._is_scanning = False
 
+    def is_cleanup_blocked(self, action_name: str = "Cleanup") -> Tuple[bool, str]:
+        """Return (True, reason) when Master Kill Switch or governance error blocks cleanup."""
+        try:
+            from hwscan.core.governance import is_kill_switch_active
+            if is_kill_switch_active():
+                return (
+                    True,
+                    f"{action_name} is blocked because the Master Kill Switch is ACTIVE.\n\n"
+                    "Click 'RESUME ALL' (or run --resume-controls) before executing cleanup actions.",
+                )
+        except Exception as ex:
+            return True, f"{action_name} is blocked due to governance check error: {ex}"
+        return False, ""
+
     def run(self, prefer_engine: str = "auto") -> None:
         """Launch the native desktop application window with single-instance lock."""
         if not acquire_single_instance_lock(WINDOW_TITLE):
@@ -1472,6 +1492,10 @@ class HardwareGauntletGUI:
         mem_bar_fill.place(x=0, y=0, relheight=1.0, relwidth=0.0)
 
         def do_trim_ram():
+            blocked, block_reason = self.is_cleanup_blocked("RAM Working Set Trim")
+            if blocked:
+                messagebox.showwarning("Cleanup Blocked", block_reason)
+                return
             btn_tmem_trim.set_state(tk.DISABLED)
             btn_tmem_trim.set_text("TRIMMING...")
             def worker():
@@ -1481,6 +1505,11 @@ class HardwareGauntletGUI:
                     lbl_tmem_val.config(text=f"{vm.used / (1024**3):.1f} / {vm.total / (1024**3):.1f} GB")
                     mem_bar_fill.place(x=0, y=0, relheight=1.0, relwidth=max(0.05, min(1.0, vm.percent / 100.0)))
                     btn_tmem_trim.set_state(tk.NORMAL)
+                    if res.get("blocked"):
+                        btn_tmem_trim.set_text("BLOCKED")
+                        messagebox.showwarning("Cleanup Blocked", res.get("reason", "Master Kill Switch is active."))
+                        root.after(2000, lambda: btn_tmem_trim.set_text("TRIM RAM"))
+                        return
                     btn_tmem_trim.set_text("TRIMMED")
                     freed_amount = res.get("reclaimed_str") or res.get("freed_str") or "Working set trimmed"
                     messagebox.showinfo("RAM Trim Complete", f"Working set memory trimmed successfully!\n\nFreed: {freed_amount}\nActive Memory: {vm.percent}%")
@@ -1502,6 +1531,10 @@ class HardwareGauntletGUI:
             threading.Thread(target=worker, daemon=True).start()
 
         def do_purge_deep():
+            blocked, block_reason = self.is_cleanup_blocked("Deep Storage Purge")
+            if blocked:
+                messagebox.showwarning("Cleanup Blocked", block_reason)
+                return
             confirm_msg = (
                 "Execute Deep Storage Hygiene & OS Maintenance?\n\n"
                 "Target Scope:\n"
@@ -1524,6 +1557,11 @@ class HardwareGauntletGUI:
                 res = run_deep_system_optimization()
                 def done():
                     btn_purge_action.set_state(tk.NORMAL)
+                    if res.get("blocked"):
+                        btn_purge_action.set_text("BLOCKED")
+                        messagebox.showwarning("Cleanup Blocked", res.get("reason", "Master Kill Switch is active."))
+                        root.after(3000, lambda: btn_purge_action.set_text("PURGE STORAGE"))
+                        return
                     reclaimed = res.get('total_freed_formatted', '0 B')
                     is_dry = res.get('dry_run', False)
                     if is_dry:
@@ -2214,6 +2252,11 @@ class HardwareGauntletGUI:
         }
 
         def run_cleanup_worker(action_name: str, target_fn: Callable):
+            blocked, block_reason = self.is_cleanup_blocked(action_name)
+            if blocked:
+                log_clean(f"[BLOCKED] {block_reason.splitlines()[0]}")
+                messagebox.showwarning("Cleanup Blocked", block_reason)
+                return
             if action_name in DESTRUCTIVE_CLEANUP_ACTIONS:
                 scope = DESTRUCTIVE_CLEANUP_ACTIONS[action_name]
                 msg = (
@@ -2237,7 +2280,10 @@ class HardwareGauntletGUI:
                         res = target_fn(log_fn=logger)
                     else:
                         res = target_fn()
-                    if res is None or (isinstance(res, dict) and res.get("success", True)):
+                    if isinstance(res, dict) and res.get("blocked"):
+                        block_msg = res.get("reason", "Master Kill Switch is active.")
+                        root.after(0, lambda m=block_msg: log_clean(f"[BLOCKED] {m}"))
+                    elif res is None or (isinstance(res, dict) and res.get("success", True)):
                         root.after(0, lambda: log_clean(f"✓ {action_name} executed successfully."))
                 except Exception as ex:
                     err_msg = str(ex)

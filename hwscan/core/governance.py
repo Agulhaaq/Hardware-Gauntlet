@@ -253,33 +253,48 @@ def resume_from_kill_switch(config_path: Optional[str] = None, source: str = "ma
     return success, "Master kill switch cleared. Normal manual control policies restored."
 
 
+def _failsafe_default(feature_name: str) -> bool:
+    """Return conservative fail-safe boolean default for a governance key."""
+    return bool(FAILSAFE_CONTROLS.get(feature_name, False))
+
+
 def is_kill_switch_active(config_path: Optional[str] = None) -> bool:
     """Check whether master kill switch is currently active (in-memory or on disk)."""
     if _KILL_SWITCH_ACTIVE.is_set():
         return True
-    controls = load_controls(config_path)
-    if controls.get("master_kill_switch", False):
-        _KILL_SWITCH_ACTIVE.set()
+    try:
+        controls = load_controls(config_path)
+        if isinstance(controls, dict) and controls.get("master_kill_switch", False):
+            _KILL_SWITCH_ACTIVE.set()
+            return True
+    except Exception:
         return True
     return False
 
 
 def is_feature_allowed(feature_name: str, config_path: Optional[str] = None) -> bool:
     """Determine if an automated/background action is permitted under governance policy.
-    
-    If master kill switch is active, all automated/mutating actions return False immediately.
+
+    Restrictive safety flags whose fail-safe default is True (e.g.
+    require_cleanup_dry_run, allow_thermal_auto_abort, allow_single_instance_lock)
+    remain True when the kill switch is active, configuration is unreadable, or an
+    exception occurs. Permissive/mutating flags fail closed to False.
     """
-    if is_kill_switch_active(config_path):
-        # Thermal auto abort is safety protection, keep it active even during kill to avoid meltdown
-        if feature_name == "allow_thermal_auto_abort":
-            return True
-        return False
+    failsafe = _failsafe_default(feature_name)
+    try:
+        if is_kill_switch_active(config_path):
+            return failsafe
 
-    if feature_name in _RUNTIME_OVERRIDES:
-        return _RUNTIME_OVERRIDES[feature_name]
+        if feature_name in _RUNTIME_OVERRIDES:
+            return bool(_RUNTIME_OVERRIDES[feature_name])
 
-    controls = load_controls(config_path)
-    return controls.get(feature_name, FAILSAFE_CONTROLS.get(feature_name, False))
+        controls = load_controls(config_path)
+        val = controls.get(feature_name, failsafe)
+        if isinstance(val, bool):
+            return val
+        return failsafe
+    except Exception:
+        return failsafe
 
 
 def get_governance_status(config_path: Optional[str] = None) -> Dict[str, Any]:

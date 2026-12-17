@@ -226,7 +226,14 @@ def main():
         set_runtime_override("allow_single_instance_lock", False)
 
     if args.cleanup_confirm:
-        from hwscan.core.governance import set_runtime_override
+        from hwscan.core.governance import is_kill_switch_active, set_runtime_override
+        try:
+            kill_active = is_kill_switch_active()
+        except Exception:
+            kill_active = True
+        if kill_active:
+            print("[BLOCKED] Master Kill Switch is active — cleanup cannot be unlocked (--cleanup-confirm blocked).")
+            sys.exit(1)
         set_runtime_override("require_cleanup_dry_run", False)
 
     if args.privacy:

@@ -14,7 +14,11 @@ import subprocess
 from typing import Dict, Any, Callable, Optional
 
 from hwscan.core.utils import format_bytes, get_current_os, run_command, is_admin
-from hwscan.core.cleanup import _safe_remove_dir_contents
+from hwscan.core.cleanup import (
+    _blocked_cleanup_response,
+    _safe_remove_dir_contents,
+    resolve_cleanup_execution,
+)
 
 
 def clean_component_store(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optional[bool] = None) -> Dict[str, Any]:
@@ -23,12 +27,16 @@ def clean_component_store(log_fn: Optional[Callable[[str], None]] = None, dry_ru
         if log_fn:
             log_fn(msg)
 
-    if dry_run is None:
-        try:
-            from hwscan.core.governance import is_feature_allowed
-            dry_run = is_feature_allowed("require_cleanup_dry_run")
-        except Exception:
-            dry_run = True
+    dry_run, block_reason = resolve_cleanup_execution(dry_run)
+    if block_reason:
+        log(f"[BLOCKED] {block_reason}")
+        return _blocked_cleanup_response(
+            "component_store",
+            block_reason,
+            admin=is_admin(),
+            freed_bytes=0,
+            freed_str="0 B",
+        )
 
     os_type = get_current_os()
     mode_tag = "[DRY-RUN PREVIEW]" if dry_run else "[ACTIVE PURGE]"
@@ -129,12 +137,10 @@ def clean_driver_and_kernel_store(log_fn: Optional[Callable[[str], None]] = None
         if log_fn:
             log_fn(msg)
 
-    if dry_run is None:
-        try:
-            from hwscan.core.governance import is_feature_allowed
-            dry_run = is_feature_allowed("require_cleanup_dry_run")
-        except Exception:
-            dry_run = True
+    dry_run, block_reason = resolve_cleanup_execution(dry_run)
+    if block_reason:
+        log(f"[BLOCKED] {block_reason}")
+        return _blocked_cleanup_response("driver_store", block_reason, packages_detected=0)
 
     os_type = get_current_os()
     mode_tag = "[DRY-RUN PREVIEW]" if dry_run else "[ACTIVE PURGE]"
@@ -199,12 +205,10 @@ def optimize_system_storage_overhead(log_fn: Optional[Callable[[str], None]] = N
         if log_fn:
             log_fn(msg)
 
-    if dry_run is None:
-        try:
-            from hwscan.core.governance import is_feature_allowed
-            dry_run = is_feature_allowed("require_cleanup_dry_run")
-        except Exception:
-            dry_run = True
+    dry_run, block_reason = resolve_cleanup_execution(dry_run)
+    if block_reason:
+        log(f"[BLOCKED] {block_reason}")
+        return _blocked_cleanup_response("storage_overhead", block_reason)
 
     os_type = get_current_os()
     mode_tag = "[DRY-RUN PREVIEW]" if dry_run else "[ACTIVE PURGE]"
@@ -290,12 +294,16 @@ def clean_developer_caches(log_fn: Optional[Callable[[str], None]] = None, dry_r
         if log_fn:
             log_fn(msg)
 
-    if dry_run is None:
-        try:
-            from hwscan.core.governance import is_feature_allowed
-            dry_run = is_feature_allowed("require_cleanup_dry_run")
-        except Exception:
-            dry_run = True
+    dry_run, block_reason = resolve_cleanup_execution(dry_run)
+    if block_reason:
+        log(f"[BLOCKED] {block_reason}")
+        return _blocked_cleanup_response(
+            "developer_caches",
+            block_reason,
+            freed_bytes=0,
+            freed_str="0 B",
+            tools_cleaned=[],
+        )
 
     os_type = get_current_os()
     mode_tag = "[DRY-RUN PREVIEW]" if dry_run else "[ACTIVE PURGE]"
@@ -417,6 +425,7 @@ def clean_developer_caches(log_fn: Optional[Callable[[str], None]] = None, dry_r
 
     return {
         "category": "developer_caches",
+        "dry_run": dry_run,
         "freed_bytes": total_bytes,
         "freed_str": freed_str,
         "tools_cleaned": tools_cleaned,
@@ -430,14 +439,21 @@ def run_deep_system_optimization(log_fn: Optional[Callable[[str], None]] = None,
         if log_fn:
             log_fn(msg)
 
-    if dry_run is None:
-        try:
-            from hwscan.core.governance import is_feature_allowed
-            dry_run = is_feature_allowed("require_cleanup_dry_run")
-        except Exception:
-            dry_run = True
-
+    dry_run, block_reason = resolve_cleanup_execution(dry_run)
     os_type = get_current_os()
+    if block_reason:
+        log(f"[BLOCKED] {block_reason}")
+        return _blocked_cleanup_response(
+            "deep_cleanup",
+            block_reason,
+            os=os_type,
+            component_store=_blocked_cleanup_response("component_store", block_reason, admin=is_admin(), freed_bytes=0, freed_str="0 B"),
+            driver_store=_blocked_cleanup_response("driver_store", block_reason, packages_detected=0),
+            storage_overhead=_blocked_cleanup_response("storage_overhead", block_reason),
+            developer_caches=_blocked_cleanup_response("developer_caches", block_reason, freed_bytes=0, freed_str="0 B", tools_cleaned=[]),
+            total_freed_bytes=0,
+            total_freed_formatted="0 B",
+        )
     mode_tag = "[DRY-RUN PREVIEW]" if dry_run else "[ACTIVE PURGE]"
     log("=" * 60)
     log(f"=== COMMENCING ADVANCED DEEP SOFTWARE CLEANUP {mode_tag} [{os_type.upper()}] ===")

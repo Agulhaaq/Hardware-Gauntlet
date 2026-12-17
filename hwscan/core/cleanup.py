@@ -19,6 +19,44 @@ import psutil
 from hwscan.core.utils import format_bytes, get_current_os, is_admin
 
 
+def resolve_cleanup_execution(dry_run: Optional[bool] = None) -> Tuple[bool, Optional[str]]:
+    """Resolve effective dry-run setting and verify cleanup is not blocked by kill switch.
+
+    Returns (effective_dry_run, block_reason). When the Master Kill Switch is active
+    or governance verification errors, cleanup is blocked completely even if
+    dry_run=False was explicitly passed. When dry_run is None, unreadable or failing
+    governance config enforces dry_run=True.
+    """
+    try:
+        from hwscan.core.governance import is_feature_allowed, is_kill_switch_active
+        if is_kill_switch_active():
+            return True, "Master Kill Switch is active — all cleanup actions are blocked."
+    except Exception as ex:
+        return True, f"Governance check error ({ex}) — blocking cleanup fail-safe."
+
+    if dry_run is not None:
+        return bool(dry_run), None
+
+    try:
+        return bool(is_feature_allowed("require_cleanup_dry_run")), None
+    except Exception:
+        return True, None
+
+
+def _blocked_cleanup_response(category: str, reason: str, **extra: Any) -> Dict[str, Any]:
+    """Build a uniform blocked cleanup response dictionary."""
+    resp: Dict[str, Any] = {
+        "category": category,
+        "dry_run": True,
+        "blocked": True,
+        "status": "blocked_by_kill_switch",
+        "reason": reason,
+        "success": False,
+    }
+    resp.update(extra)
+    return resp
+
+
 def _run_powershell(script: str, timeout: int = 15) -> subprocess.CompletedProcess:
     """Execute a non-interactive PowerShell command with window suppressed."""
     return subprocess.run(
@@ -82,12 +120,18 @@ def clean_storage(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optio
         if log_fn:
             log_fn(msg)
 
-    if dry_run is None:
-        try:
-            from hwscan.core.governance import is_feature_allowed
-            dry_run = is_feature_allowed("require_cleanup_dry_run")
-        except Exception:
-            dry_run = True
+    dry_run, block_reason = resolve_cleanup_execution(dry_run)
+    if block_reason:
+        log(f"[BLOCKED] {block_reason}")
+        return _blocked_cleanup_response(
+            "storage",
+            block_reason,
+            freed_bytes=0,
+            freed_str="0 B",
+            files_removed=0,
+            files_scanned=0,
+            directories_pruned=0,
+        )
 
     os_type = get_current_os()
     mode_tag = "[DRY-RUN PREVIEW]" if dry_run else "[ACTIVE PURGE]"
@@ -252,11 +296,24 @@ def clean_storage(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optio
     }
 
 
-def clean_ram(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
+def clean_ram(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optional[bool] = None) -> Dict[str, Any]:
     """Execute working-set memory reclamation and standby cache trim."""
     def log(msg: str):
         if log_fn:
             log_fn(msg)
+
+    _effective_dry_run, block_reason = resolve_cleanup_execution(dry_run)
+    if block_reason:
+        log(f"[BLOCKED] {block_reason}")
+        return _blocked_cleanup_response(
+            "ram",
+            block_reason,
+            before_used=0,
+            after_used=0,
+            reclaimed_bytes=0,
+            reclaimed_str="0 B",
+            processes_trimmed=0,
+        )
 
     os_type = get_current_os()
     log(f"Starting RAM & Working Set Optimization [{os_type.upper()}]...")
@@ -353,11 +410,22 @@ def clean_ram(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
     }
 
 
-def clean_cpu(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
+def clean_cpu(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optional[bool] = None) -> Dict[str, Any]:
     """Scan and resolve hung threads, reap zombie processes, and optimize scheduler queues."""
     def log(msg: str):
         if log_fn:
             log_fn(msg)
+
+    _effective_dry_run, block_reason = resolve_cleanup_execution(dry_run)
+    if block_reason:
+        log(f"[BLOCKED] {block_reason}")
+        return _blocked_cleanup_response(
+            "cpu",
+            block_reason,
+            processes_scanned=0,
+            zombies_reaped=0,
+            tasks_optimized=0,
+        )
 
     os_type = get_current_os()
     log(f"Starting CPU Scheduling & Process Optimization [{os_type.upper()}]...")
@@ -408,11 +476,16 @@ def clean_cpu(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
     }
 
 
-def clean_network_cache(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
+def clean_network_cache(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optional[bool] = None) -> Dict[str, Any]:
     """Flush operating system DNS resolver caches and network sockets."""
     def log(msg: str):
         if log_fn:
             log_fn(msg)
+
+    _effective_dry_run, block_reason = resolve_cleanup_execution(dry_run)
+    if block_reason:
+        log(f"[BLOCKED] {block_reason}")
+        return _blocked_cleanup_response("network", block_reason, dns_flushed=False)
 
     os_type = get_current_os()
     log(f"Starting Network & DNS Resolver Flush [{os_type.upper()}]...")
@@ -465,14 +538,19 @@ def run_full_system_cleanup(log_fn: Optional[Callable[[str], None]] = None, dry_
         if log_fn:
             log_fn(msg)
 
-    if dry_run is None:
-        try:
-            from hwscan.core.governance import is_feature_allowed
-            dry_run = is_feature_allowed("require_cleanup_dry_run")
-        except Exception:
-            dry_run = True
-
+    dry_run, block_reason = resolve_cleanup_execution(dry_run)
     os_type = get_current_os()
+    if block_reason:
+        log(f"[BLOCKED] {block_reason}")
+        return _blocked_cleanup_response(
+            "full_cleanup",
+            block_reason,
+            os=os_type,
+            storage=_blocked_cleanup_response("storage", block_reason, freed_bytes=0, freed_str="0 B", files_removed=0, files_scanned=0, directories_pruned=0),
+            ram=_blocked_cleanup_response("ram", block_reason, before_used=0, after_used=0, reclaimed_bytes=0, reclaimed_str="0 B", processes_trimmed=0),
+            cpu=_blocked_cleanup_response("cpu", block_reason, processes_scanned=0, zombies_reaped=0, tasks_optimized=0),
+            network=_blocked_cleanup_response("network", block_reason, dns_flushed=False),
+        )
     mode_tag = "[DRY-RUN PREVIEW]" if dry_run else "[ACTIVE PURGE]"
     log("=" * 60)
     log(f"=== COMMENCING FULL SYSTEM OPTIMIZATION PIPELINE {mode_tag} [{os_type.upper()}] ===")
