@@ -214,3 +214,26 @@ def test_cli_control_boolean_validation(tmp_path, monkeypatch, capsys):
     with pytest.raises(SystemExit) as exc_info:
         cli_mod.main()
     assert exc_info.value.code != 0
+
+
+def test_readme_matches_removed_features_and_build_order():
+    """README must not claim hot-patching, patch-manifest purge, auto-publish, or pytest-before-build."""
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(base_dir, "README.md"), "r", encoding="utf-8") as fh:
+        readme = fh.read()
+
+    lower = readme.lower()
+    for removed in (
+        "hot-patch",
+        "allow_patch_auto_loader",
+        "--apply-patch",
+        "push_update.py",
+        "patch manifests",
+        "automatically publishes a github release",
+    ):
+        assert removed not in lower, f"Stale claim {removed!r} still present in README.md"
+
+    assert "draft" in lower
+    build_idx = readme.index("### 4. Compiling Standalone Executables")
+    pytest_idx = readme.index("### 5. Running the Automated Test Suite")
+    assert build_idx < pytest_idx

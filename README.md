@@ -69,11 +69,6 @@ python -m hwscan
 - **🍱 Bento-Box Modular Studio (Concept 3 Layout)**:
   - Ergonomic modular card grid displaying thermal & clock dynamics, real-time wave telemetries, memory allocation bars, SSD wear, and actionable audit findings.
   - 8-tab studio suite: `Overview`, `Stress Test`, `CPU & Board`, `Memory`, `Graphics`, `Storage`, `Security`, and `Utilities`.
-- **⚡ In-Place Update Channel & Hot-Patch Engine**:
-  - Push and pull in-place upgrades without replacing your standalone executable or installer.
-  - Channels supported: `Stable`, `Beta`, and `Nightly` with remote JSON manifests and SHA-256 integrity checks.
-  - Atomic zip patch extraction with live dynamic module reloading into Python's runtime path.
-  - 1-click rollback back to factory binary state.
 - **🧹 OS Deep Storage Hygiene & Toolchains**:
   - Cleans Windows Component Store (WinSxS), stale driver backup stores, volume shadow copies, and hibernation file overhead.
   - Detects and clears multi-gigabyte developer caches: `.pip`, `.npm`, `.cargo`, `.nuget`, `.m2`, `Docker`, and `yarn`.
@@ -159,7 +154,7 @@ Hardware-Gauntlet/
 │   │   ├── system_info.py    # Master engine & health scoring
 │   │   ├── stress_test.py    # Multi-core CPU, RAM pattern, GPU VRAM, and disk throughput engine
 │   │   ├── instance_guard.py # Single-instance mutex and foreground window manager
-│   │   ├── update_channel.py # In-place update channel & hot-patch engine
+│   │   ├── update_channel.py # App-data path resolution & release channel metadata
 │   │   ├── user_settings.py  # Portable persistent preferences engine
 │   │   ├── cleanup.py        # Basic temp, memory, and DNS resolver cleanup
 │   │   ├── deep_cleanup.py   # WinSxS, driver store, and developer cache hygiene
@@ -190,7 +185,6 @@ Hardware-Gauntlet/
 ├── scripts/
 │   ├── build_branding_assets.py      # Multi-resolution brand asset generator
 │   ├── manual_control.py             # Standalone manual governance & kill-switch CLI
-│   ├── push_update.py                # Hot-patch builder & update channel release script
 │   └── security_audit.py             # Secret & token scanner for CI
 ├── tests/                            # Comprehensive automated pytest test suite
 ├── .github/workflows/
@@ -226,10 +220,10 @@ The compiled binary targets:
 
 The repository includes a ready-to-use GitHub Actions workflow (`.github/workflows/build-and-release.yml`).
 
-When you push a git tag (e.g., `v1.0.0`):
-1. Runs parallel builders on `windows-latest` and `ubuntu-latest`.
-2. Packages standalone self-contained binaries for Windows and Linux.
-3. Automatically publishes a GitHub Release with both executables attached!
+When you push a git tag matching `v*` (e.g., `v1.1.0-rc1`) or run `workflow_dispatch`:
+1. Runs secret scan, static checks (`mypy`, `ruff`, `pip-audit`), and the `pytest` suite on Windows and Linux.
+2. Packages standalone self-contained binaries and SHA-256 checksums for Windows and Linux.
+3. Creates a **draft** GitHub Release (`prerelease: true` when the tag contains `-rc`) with both executables and checksums attached for manual review before publishing.
 
 ---
 
@@ -282,21 +276,21 @@ python -m hwscan --web --port 8080
 # Open http://localhost:8080 in your browser
 ```
 
-### 4. Running the Automated Test Suite
-The project includes a comprehensive automated regression and health verification suite:
-
-```bash
-# Run the complete test suite:
-pytest -v
-```
-
-### 5. Compiling Standalone Executables
-To build a single-file portable binary for your operating system:
+### 4. Compiling Standalone Executables
+On Windows, compile the single-file portable binary **before** running the full test suite (`test_standalone_executable_exists` checks for the built binary on Windows):
 
 ```bash
 python build.py
 ```
 Compiled standalone binaries are placed directly in the project root (`HardwareGauntlet.exe` on Windows / `hwscan-linux-x64` on Linux).
+
+### 5. Running the Automated Test Suite
+The project includes a comprehensive automated regression and health verification suite:
+
+```bash
+# Run the complete test suite (after building the standalone binary on Windows):
+pytest -v
+```
 
 ### 6. Developer Troubleshooting & Tips
 - **Windows UTF-8 Encoding**: If running in Command Prompt (`cmd.exe`), run `chcp 65001` to enable UTF-8 character rendering.
@@ -311,7 +305,7 @@ Hardware Gauntlet is engineered strictly for **privacy and zero data footprint**
 - **100% Local Execution**: Operates with zero network calls, tracking pixels, or cloud analytics.
 - **GDPR / CCPA / POPIA Compliant**: Does not store or process personal identification data.
 - **PII Anonymization**: The `--anonymize` flag and UI toggle mask hostnames, MAC addresses, drive serials, and private user paths.
-- **Right to Erasure**: Run `hwscan --purge-data` to instantly purge all stored preferences, crash logs, and patch manifests.
+- **Right to Erasure**: Run `hwscan --purge-data` to instantly purge all stored preferences and crash logs.
 - **Ephemeral Mode**: Run `hwscan --ephemeral` for 100% in-memory execution with zero disk writes.
 - **Loopback Web Security**: Embedded portal binds strictly to `127.0.0.1` with rate limiting, CSP, frame denial, and optional `--token` bearer auth.
 
@@ -365,7 +359,6 @@ All safety and automation toggles live in a single plain-text file in the applic
 | **Embedded Web Server** | `allow_embedded_web_server` | `hwscan --control allow_embedded_web_server=on` | `false` | Export static `--html` or `--json` report to disk |
 | **SSD ReTRIM Dispatch** | `allow_ssd_retrim_dispatch` | `hwscan --control allow_ssd_retrim_dispatch=on` | `false` | Run `Optimize-Volume -ReTrim` manually in terminal |
 | **Cleanup Dry-Run Preview**| `require_cleanup_dry_run` | `hwscan --control require_cleanup_dry_run=off` | `true` | Pass `--cleanup-confirm` to execute real deletion |
-| **Hot-Patch Auto-Loader** | `allow_patch_auto_loader` | `hwscan --control allow_patch_auto_loader=on` | `false` | Manually pass `--apply-patch <file> --patch-sha256 <hash>` |
 | **Crash Dump Auto-Writing**| `allow_crash_auto_dump` | `hwscan --control allow_crash_auto_dump=on` | `false` | Tracebacks print to `stderr`; pipe via `2> error.log` |
 | **Thermal Auto-Abort** | `allow_thermal_auto_abort` | `hwscan --control allow_thermal_auto_abort=off` | `true` | Monitor temps manually; stop via GUI / Esc key |
 | **Settings Disk Save** | `allow_settings_disk_save` | `hwscan --control allow_settings_disk_save=off` | `true` | Run `--ephemeral` for 100% in-memory preferences |
