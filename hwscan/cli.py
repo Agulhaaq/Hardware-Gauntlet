@@ -337,7 +337,7 @@ def main():
     # Terminal rendering
     if not handled_output or (args.html and not args.json and not args.csv and not args.bundle) or (args.markdown and not args.json and not args.csv and not args.bundle) or args.cli or args.full:
         reporter = ConsoleReporter()
-        reporter.render(report, full=args.full)
+        reporter.render(report, full=args.full, anonymize=anon)
 
 
 if __name__ == "__main__":

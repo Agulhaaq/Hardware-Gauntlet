@@ -142,3 +142,36 @@ def test_python_311_minimum_enforced_and_documented(capsys):
             text = fh.read()
         assert "3, 11" in text
         assert "Python 3.11" in text
+
+
+def test_cli_anonymize_redacts_console_output(monkeypatch, capsys):
+    """CLI --cli --anonymize must pass anonymized report to ConsoleReporter and omit hostname/serial."""
+    from hwscan.core.models import (
+        HardwareReport, SystemInfo, MotherboardInfo, NetworkInfo, CPUInfo, MemoryInfo,
+        GPUInfo, StorageInfo, BatteryInfo, PeripheralInfo, SecurityInfo,
+    )
+    from hwscan.core.system_info import HardwareScannerEngine
+    import hwscan.cli as cli_mod
+
+    secret_report = HardwareReport(
+        system=SystemInfo(hostname="SECRET-HOST-4242", os_name="Windows 11", os_arch="AMD64", uptime_formatted="1h 0m"),
+        motherboard=MotherboardInfo(manufacturer="Acme", product_name="BoardX", serial_number="SECRET-MB-SERIAL-7788"),
+        network=NetworkInfo(hostname="SECRET-HOST-4242"),
+        cpu=CPUInfo(model="Ryzen 7", physical_cores=8, logical_cores=16),
+        memory=MemoryInfo(total_bytes=16 * 1024**3, used_bytes=8 * 1024**3, available_bytes=8 * 1024**3, percent=50.0),
+        gpu=GPUInfo(),
+        storage=StorageInfo(),
+        battery=BatteryInfo(),
+        peripherals=PeripheralInfo(),
+        security=SecurityInfo(),
+    )
+    monkeypatch.setattr(HardwareScannerEngine, "run_full_scan", lambda self, force=False: secret_report)
+    monkeypatch.setattr(sys, "argv", ["hwscan", "--cli", "--anonymize"])
+
+    cli_mod.main()
+
+    out = capsys.readouterr().out
+    assert "SECRET-HOST-4242" not in out
+    assert "SECRET-MB-SERIAL-7788" not in out
+    assert "DESKTOP-ANONYMIZED" in out
+    assert "SERIAL-REDACTED" in out

@@ -37,7 +37,10 @@ class ConsoleReporter:
         else:
             self.console = None
 
-    def render(self, report: HardwareReport, full: bool = False) -> None:
+    def render(self, report: HardwareReport, full: bool = False, anonymize: bool = False) -> None:
+        if anonymize:
+            from hwscan.core.anonymizer import anonymize_report
+            report = anonymize_report(report)
         try:
             if RICH_AVAILABLE and self.console:
                 self._render_rich(report, full)
