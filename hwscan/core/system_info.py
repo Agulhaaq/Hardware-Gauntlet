@@ -11,7 +11,7 @@ from hwscan.scanners.cpu import CPUScanner
 from hwscan.scanners.memory import MemoryScanner
 from hwscan.scanners.motherboard import MotherboardScanner
 from hwscan.scanners.gpu import GPUScanner
-from hwscan.scanners.storage import StorageScanner
+from hwscan.scanners.storage import StorageScanner, normalize_disk_health_status
 from hwscan.scanners.network import NetworkScanner
 from hwscan.scanners.battery import BatteryScanner
 from hwscan.scanners.peripherals import PeripheralScanner
@@ -146,7 +146,8 @@ class HardwareScannerEngine:
         unreadable_smart = {"", "unknown", "n/a", "unavailable"}
         critical_smart_tokens = ("unhealthy", "fail", "critical", "pred", "bad", "error")
         for disk in getattr(storage, "physical_disks", []):
-            smart_norm = (getattr(disk, "smart_status", "") or "").strip().lower()
+            norm_status = normalize_disk_health_status(getattr(disk, "smart_status", ""))
+            smart_norm = norm_status.strip().lower()
             if smart_norm not in healthy_smart and smart_norm not in unreadable_smart:
                 is_crit = any(tok in smart_norm for tok in critical_smart_tokens)
                 score -= 20 if is_crit else 10
@@ -154,7 +155,7 @@ class HardwareScannerEngine:
                     category="Storage",
                     level="CRITICAL" if is_crit else "WARNING",
                     title=f"Unhealthy Disk SMART Status ({disk.model})",
-                    description=f"Physical drive '{disk.model}' reported SMART status '{disk.smart_status}'."
+                    description=f"Physical drive '{disk.model}' reported SMART status '{norm_status}'."
                 ))
             wear_pct = getattr(disk, "wear_percent", None)
             if wear_pct is not None and wear_pct >= 90.0:

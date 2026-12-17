@@ -3,6 +3,7 @@
 import sys
 import platform
 import json
+from typing import Any, Dict
 
 try:
     import psutil
@@ -12,6 +13,28 @@ except ImportError:
 from hwscan.scanners.base import BaseScanner
 from hwscan.core.models import StorageInfo, PhysicalDisk, StoragePartition
 from hwscan.core.utils import run_command, run_powershell_json, format_bytes
+
+
+DISK_HEALTH_STATUS_MAP: Dict[int, str] = {
+    0: "Healthy",
+    1: "Warning",
+    2: "Unhealthy",
+    5: "Unknown",
+}
+
+
+def normalize_disk_health_status(raw: Any) -> str:
+    """Map Windows physical-disk HealthStatus integers/strings to canonical text labels."""
+    if raw is None or isinstance(raw, bool):
+        return "Unknown"
+    if isinstance(raw, int):
+        return DISK_HEALTH_STATUS_MAP.get(raw, str(raw))
+    text = str(raw).strip()
+    if not text:
+        return "Unknown"
+    if text.isdigit():
+        return DISK_HEALTH_STATUS_MAP.get(int(text), text)
+    return text
 
 
 class StorageScanner(BaseScanner):
@@ -84,7 +107,7 @@ class StorageScanner(BaseScanner):
                     disk.media_type = str(item.get("MediaType") or "SSD").strip()
                     disk.interface_type = str(item.get("BusType") or "NVMe").strip()
                     disk.serial_number = str(item.get("SerialNumber") or "Unknown").strip()
-                    disk.smart_status = str(item.get("HealthStatus") or "Unknown").strip()
+                    disk.smart_status = normalize_disk_health_status(item.get("HealthStatus"))
                     sz = item.get("Size")
                     if sz:
                         disk.size_bytes = int(sz)

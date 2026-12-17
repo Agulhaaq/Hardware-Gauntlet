@@ -324,6 +324,48 @@ Memory Device
         parsed_json = json.loads(JSONReporter().to_json(report))
         self.assertEqual(parsed_json["cpu"]["base_clock_mhz"], 0.0)
 
+    def test_windows_physical_disk_numeric_health_status_mapping(self):
+        """Windows Get-PhysicalDisk numeric HealthStatus (0/1/2/5) must map to text labels."""
+        from hwscan.core.models import StorageInfo
+
+        cases = [
+            (0, "Healthy"),
+            (1, "Warning"),
+            (2, "Unhealthy"),
+            (5, "Unknown"),
+            ("0", "Healthy"),
+            ("1", "Warning"),
+            ("2", "Unhealthy"),
+            ("5", "Unknown"),
+            ("Healthy", "Healthy"),
+            ("Warning", "Warning"),
+            ("Unhealthy", "Unhealthy"),
+            ("Unknown", "Unknown"),
+        ]
+        scanner = StorageScanner()
+        for raw_val, expected in cases:
+            payload = json.dumps(
+                [
+                    {
+                        "FriendlyName": "Test NVMe SSD",
+                        "MediaType": "SSD",
+                        "BusType": "NVMe",
+                        "Size": 512 * 1024**3,
+                        "SerialNumber": "SN-01",
+                        "HealthStatus": raw_val,
+                    }
+                ]
+            )
+            info = StorageInfo()
+            with patch("hwscan.scanners.storage.run_powershell_json", return_value=payload):
+                scanner._scan_windows_drives(info)
+            self.assertEqual(len(info.physical_disks), 1)
+            self.assertEqual(
+                info.physical_disks[0].smart_status,
+                expected,
+                msg=f"HealthStatus={raw_val!r} should map to {expected!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

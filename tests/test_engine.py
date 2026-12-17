@@ -114,6 +114,33 @@ class TestEngine(unittest.TestCase):
         self.assertLess(report.health_score, 100)
         self.assertTrue(any(w.category == "Battery" and w.level == "WARNING" and "degraded" in w.title.lower() for w in report.warnings))
 
+    def test_numeric_smart_status_matches_text_handling(self):
+        """Numeric HealthStatus values (0/1/2/5) must match Healthy/Warning/Unhealthy/Unknown."""
+        def run_with_status(status_val):
+            engine = HardwareScannerEngine()
+            engine.system_scanner.scan = lambda: SystemInfo(hostname="WS-01", os_name="Windows 11")
+            engine.cpu_scanner.scan = lambda: CPUInfo(model="Ryzen 7", physical_cores=8, logical_cores=16)
+            engine.memory_scanner.scan = lambda: MemoryInfo(total_bytes=16 * 1024**3, percent=40.0)
+            engine.storage_scanner.scan = lambda: StorageInfo(
+                physical_disks=[PhysicalDisk(model="NVMe SSD", smart_status=status_val)],
+                partitions=[StoragePartition(mountpoint="C:\\", total_bytes=500 * 1024**3, free_formatted="300 GB", percent=40.0)],
+            )
+            engine.security_scanner.scan = lambda: SecurityInfo(secure_boot=True, tpm_present=True, virtualization_enabled=True)
+            engine.battery_scanner.scan = lambda: BatteryInfo(has_battery=False)
+            return engine.run_full_scan(force=True)
+
+        for num_val, text_val in [(0, "Healthy"), ("0", "Healthy"), (1, "Warning"), ("1", "Warning"),
+                                  (2, "Unhealthy"), ("2", "Unhealthy"), (5, "Unknown"), ("5", "Unknown")]:
+            num_rep = run_with_status(num_val)
+            txt_rep = run_with_status(text_val)
+            self.assertEqual(num_rep.health_score, txt_rep.health_score, msg=f"{num_val!r} vs {text_val!r} score mismatch")
+            self.assertEqual(num_rep.health_status, txt_rep.health_status, msg=f"{num_val!r} vs {text_val!r} status mismatch")
+            self.assertEqual(
+                [(w.category, w.level, w.title) for w in num_rep.warnings],
+                [(w.category, w.level, w.title) for w in txt_rep.warnings],
+                msg=f"{num_val!r} vs {text_val!r} warnings mismatch",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
