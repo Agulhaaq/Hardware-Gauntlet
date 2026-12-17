@@ -449,3 +449,75 @@ def test_frozen_sensor_detected_only_after_30s_into_load():
     assert "PASSED" in comp_moved[0]["stability_status"]
 
 
+def test_cpu_thermal_sensor_rejects_non_cpu_sensors(monkeypatch):
+    """get_cpu_temperature must reject non-CPU sensors (nvme, acpi, gpu) with no any-sensor fallback."""
+    from types import SimpleNamespace
+    import hwscan.core.stress_test as st_mod
+
+    engine = StressTestEngine()
+    monkeypatch.setattr(st_mod.sys, "platform", "linux")
+    monkeypatch.setattr(
+        st_mod.psutil,
+        "sensors_temperatures",
+        lambda: {
+            "nvme": [SimpleNamespace(current=41.0)],
+            "acpitz": [SimpleNamespace(current=35.0)],
+            "amdgpu": [SimpleNamespace(current=58.0)],
+        },
+        raising=False,
+    )
+    assert engine.get_cpu_temperature() is None
+
+    # Now include a genuine CPU sensor alongside NVMe
+    engine._last_cpu_temp_time = 0.0
+    monkeypatch.setattr(
+        st_mod.psutil,
+        "sensors_temperatures",
+        lambda: {
+            "nvme": [SimpleNamespace(current=41.0)],
+            "k10temp": [SimpleNamespace(current=63.5)],
+        },
+        raising=False,
+    )
+    assert engine.get_cpu_temperature() == 63.5
+
+
+def test_gpu_thermal_sensor_rejects_cpu_coretemp_and_accepts_gpu_sensors(monkeypatch):
+    """get_gpu_temperature must only read GPU sensors and never fall back to coretemp/CPU."""
+    from types import SimpleNamespace
+    import hwscan.core.stress_test as st_mod
+
+    engine = StressTestEngine()
+    # Prevent external GPU CLI tools (nvidia-smi / rocm-smi / xpu-smi) on test host from interfering
+    monkeypatch.setattr(st_mod.subprocess, "check_output", lambda *_a, **_kw: (_ for _ in ()).throw(FileNotFoundError()))
+    monkeypatch.setattr(
+        st_mod.psutil,
+        "sensors_temperatures",
+        lambda: {"coretemp": [SimpleNamespace(current=71.0)]},
+        raising=False,
+    )
+    assert engine.get_gpu_temperature() is None
+
+    monkeypatch.setattr(
+        st_mod.psutil,
+        "sensors_temperatures",
+        lambda: {
+            "intel_rapl": [SimpleNamespace(current=68.0)],
+            "nvme": [SimpleNamespace(current=40.0)],
+        },
+        raising=False,
+    )
+    assert engine.get_gpu_temperature() is None
+
+    monkeypatch.setattr(
+        st_mod.psutil,
+        "sensors_temperatures",
+        lambda: {
+            "coretemp": [SimpleNamespace(current=71.0)],
+            "amdgpu": [SimpleNamespace(current=62.4)],
+        },
+        raising=False,
+    )
+    assert engine.get_gpu_temperature() == 62
+
+

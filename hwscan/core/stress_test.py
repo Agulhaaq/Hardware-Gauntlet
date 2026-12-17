@@ -95,17 +95,12 @@ class StressTestEngine:
             if hasattr(psutil, "sensors_temperatures"):
                 temps = psutil.sensors_temperatures()
                 if temps:
-                    for k in ["coretemp", "cpu_thermal", "k10temp", "zenpower", "soc_thermal"]:
+                    for k in ["coretemp", "cpu_thermal", "k10temp", "zenpower", "soc_thermal", "cpu"]:
                         if k in temps and temps[k]:
                             for entry in temps[k]:
                                 if getattr(entry, "current", None) and entry.current > 0:
                                     self._cached_cpu_temp = float(entry.current)
                                     return self._cached_cpu_temp
-                    for _k, entries in temps.items():
-                        for entry in entries:
-                            if getattr(entry, "current", None) and entry.current > 0:
-                                self._cached_cpu_temp = float(entry.current)
-                                return self._cached_cpu_temp
         except Exception:
             pass
 
@@ -132,7 +127,7 @@ class StressTestEngine:
         return None
 
     def get_gpu_temperature(self) -> Optional[int]:
-        """Query GPU temperature via multi-vendor telemetry (NVIDIA, AMD, Intel, ACPI)."""
+        """Query GPU temperature via multi-vendor GPU telemetry (NVIDIA, AMD, Intel)."""
         cflags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
         # 1. NVIDIA nvidia-smi
         try:
@@ -184,9 +179,11 @@ class StressTestEngine:
             if hasattr(psutil, "sensors_temperatures"):
                 temps = psutil.sensors_temperatures()
                 if temps:
-                    for k in ["amdgpu", "radeon", "nvidia", "intel_rapl", "coretemp"]:
+                    for k in ["amdgpu", "radeon", "nvidia", "nouveau", "i915", "xe"]:
                         if k in temps and temps[k]:
-                            return int(round(temps[k][0].current))
+                            for entry in temps[k]:
+                                if getattr(entry, "current", None) and entry.current > 0:
+                                    return int(round(entry.current))
         except Exception:
             pass
 
