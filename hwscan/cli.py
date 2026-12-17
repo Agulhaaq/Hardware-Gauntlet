@@ -207,15 +207,30 @@ def main():
             k, v = ctrl_arg.split("=", 1)
             k = k.strip()
             v_lower = v.strip().lower()
-            val = v_lower in ("1", "true", "on", "enable", "enabled")
+            true_vals = {"true", "1", "yes", "on"}
+            false_vals = {"false", "0", "no", "off"}
+            if v_lower in true_vals:
+                val = True
+            elif v_lower in false_vals:
+                val = False
+            else:
+                print(
+                    f"[!] Invalid value '{v.strip()}' for '{k}'. "
+                    "Allowed values: true/false, 1/0, yes/no, on/off.",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
             success, msg = save_control_setting(k, val, source="manual_cli")
             print(f"[{'OK' if success else '!'}] {msg}")
+            if not success:
+                sys.exit(1)
         elif ctrl_arg:
             st = get_governance_status()["controls"]
             if ctrl_arg in st:
                 print(f"{ctrl_arg}: {st[ctrl_arg]}")
             else:
                 print(f"[!] Unknown governance setting: '{ctrl_arg}'")
+                sys.exit(1)
         else:
             from hwscan.core.governance import format_status_table
             print(format_status_table())

@@ -175,3 +175,42 @@ def test_cli_anonymize_redacts_console_output(monkeypatch, capsys):
     assert "SECRET-MB-SERIAL-7788" not in out
     assert "DESKTOP-ANONYMIZED" in out
     assert "SERIAL-REDACTED" in out
+
+
+def test_cli_control_boolean_validation(tmp_path, monkeypatch, capsys):
+    """--control key=val must accept only true/false/1/0/yes/no/on/off and reject typos non-zero."""
+    from hwscan.core import governance
+    import hwscan.cli as cli_mod
+
+    cfg = tmp_path / "controls.json"
+    monkeypatch.setenv("HARDWARE_GAUNTLET_CONTROLS", str(cfg))
+    governance._KILL_SWITCH_ACTIVE.clear()
+
+    # Accepted truthy and falsy tokens
+    for truthy in ("true", "TRUE", "1", "yes", "on"):
+        monkeypatch.setattr(sys, "argv", ["hwscan", "--control", f"allow_stress_engine={truthy}"])
+        cli_mod.main()
+        assert governance.load_controls(str(cfg))["allow_stress_engine"] is True
+
+    for falsy in ("false", "FALSE", "0", "no", "off"):
+        monkeypatch.setattr(sys, "argv", ["hwscan", "--control", f"allow_stress_engine={falsy}"])
+        cli_mod.main()
+        assert governance.load_controls(str(cfg))["allow_stress_engine"] is False
+
+    # Rejected typos and invalid values must exit non-zero and preserve existing setting
+    governance.save_control_setting("require_cleanup_dry_run", True, config_path=str(cfg))
+    for bad_val in ("tru", "fals", "maybe", "2", "enable", "", "yep"):
+        monkeypatch.setattr(sys, "argv", ["hwscan", "--control", f"require_cleanup_dry_run={bad_val}"])
+        with pytest.raises(SystemExit) as exc_info:
+            cli_mod.main()
+        assert exc_info.value.code != 0
+        cap = capsys.readouterr()
+        out = (cap.out + cap.err).lower()
+        assert "invalid" in out
+        assert governance.load_controls(str(cfg))["require_cleanup_dry_run"] is True
+
+    # Unknown governance key also exits non-zero
+    monkeypatch.setattr(sys, "argv", ["hwscan", "--control", "unknown_flag=true"])
+    with pytest.raises(SystemExit) as exc_info:
+        cli_mod.main()
+    assert exc_info.value.code != 0
