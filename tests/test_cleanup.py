@@ -67,11 +67,23 @@ def test_clean_cpu():
 
 def test_clean_network_cache():
     logs = []
-    res = clean_network_cache(log_fn=lambda m: logs.append(m))
-    assert res["category"] == "network"
-    assert res["success"] is True
-    assert res["dns_flushed"] is True
+    res_dry = clean_network_cache(log_fn=lambda m: logs.append(m))
+    assert res_dry["category"] == "network"
+    assert res_dry["success"] is True
+    assert res_dry["dry_run"] is True
+    assert res_dry["dns_flushed"] is False
     assert len(logs) > 0
+
+    with (
+        patch("hwscan.core.cleanup._run_powershell") as mock_ps,
+        patch("hwscan.core.cleanup.subprocess.run") as mock_subproc,
+    ):
+        res_live = clean_network_cache(log_fn=lambda m: logs.append(m), dry_run=False)
+        assert res_live["category"] == "network"
+        assert res_live["success"] is True
+        assert res_live["dry_run"] is False
+        assert res_live["dns_flushed"] is True
+        assert mock_ps.called or mock_subproc.called
 
 
 def test_run_full_system_cleanup():

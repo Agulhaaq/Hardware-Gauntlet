@@ -302,7 +302,7 @@ def clean_ram(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optional[
         if log_fn:
             log_fn(msg)
 
-    _effective_dry_run, block_reason = resolve_cleanup_execution(dry_run)
+    effective_dry_run, block_reason = resolve_cleanup_execution(dry_run)
     if block_reason:
         log(f"[BLOCKED] {block_reason}")
         return _blocked_cleanup_response(
@@ -316,10 +316,31 @@ def clean_ram(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optional[
         )
 
     os_type = get_current_os()
-    log(f"Starting RAM & Working Set Optimization [{os_type.upper()}]...")
+    mode_tag = "[DRY-RUN PREVIEW]" if effective_dry_run else "[ACTIVE PURGE]"
+    log(f"Starting RAM & Working Set Optimization {mode_tag} [{os_type.upper()}]...")
 
     mem_before = psutil.virtual_memory().used
     procs_trimmed = 0
+
+    if effective_dry_run:
+        if os_type == "windows":
+            log("[DRY-RUN PREVIEW] Would run Python GC, trim idle process working sets via Win32 EmptyWorkingSet, and trigger CLR GC release.")
+        elif os_type == "linux":
+            drop_note = " and write '3' to /proc/sys/vm/drop_caches" if is_admin() else ""
+            log(f"[DRY-RUN PREVIEW] Would flush dirty filesystem buffers (sync){drop_note}.")
+        elif os_type == "macos":
+            log("[DRY-RUN PREVIEW] Would flush dirty filesystem buffers (sync) and run macOS purge command.")
+        log("✓ RAM Optimization Complete (Dry Run Preview): No working sets trimmed or caches dropped.")
+        return {
+            "category": "ram",
+            "dry_run": True,
+            "before_used": mem_before,
+            "after_used": mem_before,
+            "reclaimed_bytes": 0,
+            "reclaimed_str": "0 B",
+            "processes_trimmed": 0,
+            "success": True,
+        }
 
     # 1. Python runtime GC collection
     gc.collect()
@@ -401,6 +422,7 @@ def clean_ram(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optional[
     log(f"✓ RAM Optimization Complete: Reclaimed {reclaimed_str} (Trimmed {procs_trimmed} process working sets).")
     return {
         "category": "ram",
+        "dry_run": False,
         "before_used": mem_before,
         "after_used": mem_after,
         "reclaimed_bytes": reclaimed,
@@ -416,7 +438,7 @@ def clean_cpu(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optional[
         if log_fn:
             log_fn(msg)
 
-    _effective_dry_run, block_reason = resolve_cleanup_execution(dry_run)
+    effective_dry_run, block_reason = resolve_cleanup_execution(dry_run)
     if block_reason:
         log(f"[BLOCKED] {block_reason}")
         return _blocked_cleanup_response(
@@ -428,10 +450,13 @@ def clean_cpu(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optional[
         )
 
     os_type = get_current_os()
-    log(f"Starting CPU Scheduling & Process Optimization [{os_type.upper()}]...")
+    mode_tag = "[DRY-RUN PREVIEW]" if effective_dry_run else "[ACTIVE PURGE]"
+    log(f"Starting CPU Scheduling & Process Optimization {mode_tag} [{os_type.upper()}]...")
 
     scanned = 0
+    zombies_detected = 0
     zombies_reaped = 0
+    stopped_detected = 0
     tasks_optimized = 0
 
     for p in psutil.process_iter(['pid', 'name', 'status']):
@@ -439,18 +464,37 @@ def clean_cpu(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optional[
             scanned += 1
             st = p.info.get('status')
             if st in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD):
-                # Attempt to reap zombie child if applicable
-                try:
-                    if hasattr(os, "waitpid"):
-                        os.waitpid(p.pid, getattr(os, "WNOHANG", 1))
-                    p.terminate()
-                    zombies_reaped += 1
-                except Exception:
-                    pass
+                zombies_detected += 1
+                if not effective_dry_run:
+                    # Attempt to reap zombie child if applicable
+                    try:
+                        if hasattr(os, "waitpid"):
+                            os.waitpid(p.pid, getattr(os, "WNOHANG", 1))
+                        p.terminate()
+                        zombies_reaped += 1
+                    except Exception:
+                        pass
             elif st == psutil.STATUS_STOPPED:
-                tasks_optimized += 1
+                stopped_detected += 1
+                if not effective_dry_run:
+                    tasks_optimized += 1
         except Exception:
             pass
+
+    if effective_dry_run:
+        log(
+            f"[DRY-RUN PREVIEW] Scanned {scanned} processes ({zombies_detected} zombie/dead, "
+            f"{stopped_detected} stopped); would reap {zombies_detected} defunct process(es) and yield CPU scheduler queues."
+        )
+        return {
+            "category": "cpu",
+            "dry_run": True,
+            "processes_scanned": scanned,
+            "zombies_detected": zombies_detected,
+            "zombies_reaped": 0,
+            "tasks_optimized": 0,
+            "success": True,
+        }
 
     # Yield thread scheduler and stabilize thread priority queue
     if hasattr(os, "sched_yield"):
@@ -469,6 +513,7 @@ def clean_cpu(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optional[
     log(f"✓ CPU Optimization Complete: Scanned {scanned} processes, reaped {zombies_reaped} zombies, balanced scheduler queues.")
     return {
         "category": "cpu",
+        "dry_run": False,
         "processes_scanned": scanned,
         "zombies_reaped": zombies_reaped,
         "tasks_optimized": tasks_optimized,
@@ -482,13 +527,29 @@ def clean_network_cache(log_fn: Optional[Callable[[str], None]] = None, dry_run:
         if log_fn:
             log_fn(msg)
 
-    _effective_dry_run, block_reason = resolve_cleanup_execution(dry_run)
+    effective_dry_run, block_reason = resolve_cleanup_execution(dry_run)
     if block_reason:
         log(f"[BLOCKED] {block_reason}")
         return _blocked_cleanup_response("network", block_reason, dns_flushed=False)
 
     os_type = get_current_os()
-    log(f"Starting Network & DNS Resolver Flush [{os_type.upper()}]...")
+    mode_tag = "[DRY-RUN PREVIEW]" if effective_dry_run else "[ACTIVE PURGE]"
+    log(f"Starting Network & DNS Resolver Flush {mode_tag} [{os_type.upper()}]...")
+
+    if effective_dry_run:
+        if os_type == "windows":
+            log("[DRY-RUN PREVIEW] Would flush Windows DNS resolver cache (Clear-DnsClientCache / ipconfig /flushdns).")
+        elif os_type == "linux":
+            log("[DRY-RUN PREVIEW] Would flush Linux DNS resolver cache (resolvectl flush-caches / systemd-resolve --flush-caches).")
+        elif os_type == "macos":
+            log("[DRY-RUN PREVIEW] Would flush macOS DNS cache (dscacheutil -flushcache; killall -HUP mDNSResponder).")
+        log("✓ Network Cache Flush Complete (Dry Run Preview): No resolver caches modified.")
+        return {
+            "category": "network",
+            "dry_run": True,
+            "dns_flushed": False,
+            "success": True,
+        }
 
     if os_type == "windows":
         try:
@@ -527,6 +588,7 @@ def clean_network_cache(log_fn: Optional[Callable[[str], None]] = None, dry_run:
     log("✓ Network Cache Flush Complete: DNS resolver and active socket cache refreshed.")
     return {
         "category": "network",
+        "dry_run": False,
         "dns_flushed": True,
         "success": True
     }
@@ -562,19 +624,22 @@ def run_full_system_cleanup(log_fn: Optional[Callable[[str], None]] = None, dry_
 
     # 2. RAM
     log("[Stage 2/4] Executing RAM & Working Set Memory Reclamation...")
-    res_ram = clean_ram(log_fn=log)
+    res_ram = clean_ram(log_fn=log, dry_run=dry_run)
 
     # 3. CPU
     log("[Stage 3/4] Executing CPU Scheduler & Process Queue Optimization...")
-    res_cpu = clean_cpu(log_fn=log)
+    res_cpu = clean_cpu(log_fn=log, dry_run=dry_run)
 
     # 4. Network
     log("[Stage 4/4] Executing DNS Resolver & Socket Cache Flush...")
-    res_net = clean_network_cache(log_fn=log)
+    res_net = clean_network_cache(log_fn=log, dry_run=dry_run)
 
     log("=" * 60)
     log(f"=== FULL SYSTEM OPTIMIZATION COMPLETE {mode_tag} ===")
-    log(f"Summary: Storage [{res_storage['freed_str']}] | Reclaimed {res_ram['reclaimed_str']} RAM | Scanned {res_cpu['processes_scanned']} tasks.")
+    if dry_run:
+        log(f"Summary (Dry Run Preview): Would free {res_storage['freed_str']} storage | Would trim RAM working sets | Scanned {res_cpu['processes_scanned']} tasks | Would flush DNS cache.")
+    else:
+        log(f"Summary: Storage [{res_storage['freed_str']}] | Reclaimed {res_ram['reclaimed_str']} RAM | Scanned {res_cpu['processes_scanned']} tasks.")
     log("=" * 60)
 
     return {

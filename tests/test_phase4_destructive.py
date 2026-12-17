@@ -194,3 +194,77 @@ def test_full_system_cleanup_dry_run():
     assert "ram" in res
     assert "cpu" in res
     assert "network" in res
+
+
+@pytest.mark.parametrize("os_name", ["windows", "linux", "macos"])
+def test_full_system_cleanup_dry_run_makes_no_side_effects(monkeypatch, os_name):
+    """run_full_system_cleanup(dry_run=True) must never mutate storage, RAM, CPU, or DNS."""
+    import builtins
+    import ctypes
+    import hwscan.core.cleanup as cleanup_mod
+
+    monkeypatch.setattr(cleanup_mod, "get_current_os", lambda: os_name)
+    monkeypatch.setattr(cleanup_mod, "is_admin", lambda: True)
+
+    mock_ps = MagicMock(side_effect=AssertionError("_run_powershell must not run during dry_run"))
+    mock_subproc = MagicMock(side_effect=AssertionError("subprocess.run must not run during dry_run"))
+    mock_gc = MagicMock(side_effect=AssertionError("gc.collect must not run during dry_run"))
+    mock_sleep = MagicMock(side_effect=AssertionError("time.sleep must not run during dry_run"))
+    mock_waitpid = MagicMock(side_effect=AssertionError("os.waitpid must not run during dry_run"))
+    mock_sched_yield = MagicMock(side_effect=AssertionError("os.sched_yield must not run during dry_run"))
+    mock_remove = MagicMock(return_value=(1024, 3, 1))
+
+    monkeypatch.setattr(cleanup_mod, "_run_powershell", mock_ps)
+    monkeypatch.setattr(cleanup_mod.subprocess, "run", mock_subproc)
+    monkeypatch.setattr(cleanup_mod.gc, "collect", mock_gc)
+    monkeypatch.setattr(cleanup_mod.time, "sleep", mock_sleep)
+    monkeypatch.setattr(cleanup_mod.os, "waitpid", mock_waitpid, raising=False)
+    monkeypatch.setattr(cleanup_mod.os, "sched_yield", mock_sched_yield, raising=False)
+    monkeypatch.setattr(cleanup_mod, "_safe_remove_dir_contents", mock_remove)
+
+    fake_proc = MagicMock()
+    fake_proc.pid = 4242
+    fake_proc.info = {"pid": 4242, "name": "zombie_worker", "status": cleanup_mod.psutil.STATUS_ZOMBIE}
+    fake_proc.terminate.side_effect = AssertionError("process.terminate must not run during dry_run")
+    monkeypatch.setattr(cleanup_mod.psutil, "process_iter", lambda *_a, **_kw: iter([fake_proc]))
+
+    if hasattr(ctypes, "windll"):
+        monkeypatch.setattr(
+            ctypes.windll.kernel32,
+            "OpenProcess",
+            MagicMock(side_effect=AssertionError("OpenProcess must not run during dry_run")),
+            raising=False,
+        )
+        monkeypatch.setattr(
+            ctypes.windll.psapi,
+            "EmptyWorkingSet",
+            MagicMock(side_effect=AssertionError("EmptyWorkingSet must not run during dry_run")),
+            raising=False,
+        )
+
+    orig_open = builtins.open
+
+    def guarded_open(file, *args, **kwargs):
+        if isinstance(file, str) and "drop_caches" in file:
+            raise AssertionError("drop_caches must not be opened during dry_run")
+        return orig_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", guarded_open)
+
+    logs = []
+    res = run_full_system_cleanup(log_fn=logs.append, dry_run=True)
+
+    assert res["dry_run"] is True
+    assert res["success"] is True
+    assert res["storage"]["dry_run"] is True
+    assert res["ram"]["dry_run"] is True
+    assert res["ram"]["processes_trimmed"] == 0
+    assert res["cpu"]["dry_run"] is True
+    assert res["cpu"]["zombies_reaped"] == 0
+    assert res["network"]["dry_run"] is True
+    assert res["network"]["dns_flushed"] is False
+    # All _safe_remove_dir_contents calls in storage must have dry_run=True
+    assert all(call.kwargs.get("dry_run") is True for call in mock_remove.call_args_list)
+    joined = "\n".join(logs).lower()
+    assert "would" in joined
+    assert "dry-run" in joined or "dry run" in joined
