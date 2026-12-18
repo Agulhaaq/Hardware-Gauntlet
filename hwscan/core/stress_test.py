@@ -16,7 +16,7 @@ import ctypes
 import json
 import re
 import multiprocessing as mp
-from typing import Dict, Any, Callable, Optional, List, Set
+from typing import Dict, Any, Callable, Optional, List, Set, Iterable
 import psutil
 from hwscan.core.utils import parse_wmi_thermal_temperatures
 
@@ -267,6 +267,7 @@ class StressTestEngine:
         on_telemetry: Optional[Callable[[Dict[str, Any]], None]] = None,
         on_completion: Optional[Callable[[Dict[str, Any]], None]] = None,
         confirm_unmonitored: bool = False,
+        confirmed_unmonitored_components: Optional[Iterable[str]] = None,
     ) -> None:
         """Start hardware stress test across selected subsystems in background threads."""
         try:
@@ -292,21 +293,30 @@ class StressTestEngine:
 
         probe = self.check_thermal_monitoring(test_cpu=test_cpu, test_gpu=test_gpu)
         unmonitored = probe["unmonitored_components"]
-        if unmonitored and not confirm_unmonitored:
-            comps = ", ".join(unmonitored)
+        if confirmed_unmonitored_components is not None:
+            confirmed_set = {str(c).strip().upper() for c in confirmed_unmonitored_components if str(c).strip()}
+            unconfirmed = [c for c in unmonitored if c.upper() not in confirmed_set]
+        elif confirm_unmonitored:
+            unconfirmed = []
+        else:
+            unconfirmed = list(unmonitored)
+
+        if unconfirmed:
+            comps = ", ".join(unconfirmed)
             if on_completion:
                 on_completion({
                     "status": "confirmation_required",
                     "thermal_protection_status": "UNMONITORED",
                     "unmonitored_components": list(unmonitored),
+                    "unconfirmed_components": list(unconfirmed),
                     "message": (
-                        f"Thermal sensor unavailable for: {comps}. "
+                        f"Thermal sensor unavailable for unconfirmed component(s): {comps}. "
                         f"Explicit confirmation required; unmonitored stress tests are capped at {self.UNMONITORED_MAX_DURATION_SECONDS}s."
                     ),
                     "passed": False,
                     "thermal_emergency_aborted": False,
                     "thermal_aborted": False,
-                    "stability_status": f"UNMONITORED ({'/'.join(unmonitored)}): Confirmation required",
+                    "stability_status": f"UNMONITORED ({'/'.join(unconfirmed)}): Confirmation required",
                 })
             return
 

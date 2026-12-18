@@ -785,3 +785,131 @@ def test_unmonitored_15s_deadline_set_before_first_spawn_and_immune_to_wall_cloc
     assert "UNMONITORED" in completed[0]["stability_status"]
 
 
+def test_per_component_consent_blocks_unconfirmed_gpu_when_only_cpu_confirmed():
+    """Confirming CPU alone must block the run if GPU is also unreadable."""
+    engine = StressTestEngine()
+    completed = []
+
+    with (
+        patch.object(engine, "get_cpu_temperature", return_value=None),
+        patch.object(engine, "get_gpu_temperature", return_value=None),
+        patch("hwscan.core.stress_test.mp.Process") as mock_proc,
+    ):
+        engine.start_test(
+            duration_seconds=30,
+            test_cpu=True,
+            test_ram=False,
+            test_disk=False,
+            test_gpu=True,
+            confirm_unmonitored=True,
+            confirmed_unmonitored_components={"CPU"},
+            on_completion=completed.append,
+        )
+
+    assert not engine.is_running
+    assert not mock_proc.called
+    assert len(completed) == 1
+    assert completed[0]["status"] == "confirmation_required"
+    assert completed[0]["passed"] is False
+    assert "GPU" in completed[0]["unconfirmed_components"]
+
+    # Confirming CPU when GPU IS readable allows the run (capped & UNMONITORED)
+    allowed_completed = []
+    with (
+        patch.object(engine, "get_cpu_temperature", return_value=None),
+        patch.object(engine, "get_gpu_temperature", return_value=55),
+        patch("hwscan.core.stress_test.psutil.cpu_percent", return_value=15.0),
+        patch("hwscan.core.stress_test.mp.Process"),
+        patch("hwscan.core.stress_test.os.cpu_count", return_value=1),
+    ):
+        engine.start_test(
+            duration_seconds=1,
+            test_cpu=True,
+            test_ram=False,
+            test_disk=False,
+            test_gpu=True,
+            confirmed_unmonitored_components={"CPU"},
+            on_completion=allowed_completed.append,
+        )
+        t0 = time.monotonic()
+        while (engine.is_running or not allowed_completed) and (time.monotonic() - t0) < 4.0:
+            time.sleep(0.05)
+    assert len(allowed_completed) == 1
+    assert allowed_completed[0]["unmonitored_components"] == ["CPU"]
+
+
+def test_gui_preflight_passes_confirmed_components_and_blocks_newly_unreadable_gpu(tmp_path, monkeypatch, tk_session_root):
+    """GUI preflight passes confirmed set {'CPU'} into start_test; GPU turning unreadable must block."""
+    import tkinter as tk
+    from unittest.mock import MagicMock
+    import hwscan.gui as gui_mod
+
+    cfg = tmp_path / "controls.json"
+    monkeypatch.setenv("HARDWARE_GAUNTLET_CONTROLS", str(cfg))
+    set_runtime_override("allow_stress_engine", True)
+
+    app = gui_mod.HardwareGauntletGUI()
+    # Preflight reads GPU=50 (so user only confirms CPU), then start_test probe reads GPU=None!
+    gpu_reads = iter([50, None])
+    monkeypatch.setattr(app.stress_engine, "get_cpu_temperature", lambda: None)
+    monkeypatch.setattr(app.stress_engine, "get_gpu_temperature", lambda: next(gpu_reads, None))
+    monkeypatch.setattr("hwscan.core.stress_test.mp.Process", MagicMock())
+    monkeypatch.setattr(app.engine, "run_full_scan", MagicMock())
+
+    recorded_calls = []
+    orig_start = app.stress_engine.start_test
+
+    def spy_start_test(*args, **kwargs):
+        recorded_calls.append(dict(kwargs))
+        return orig_start(*args, **kwargs)
+
+    monkeypatch.setattr(app.stress_engine, "start_test", spy_start_test)
+
+    created_buttons = []
+    created_strips = []
+    orig_pill_init = gui_mod.PillButton.__init__
+    orig_strip_init = gui_mod.BubbleCapsuleStrip.__init__
+
+    def cap_pill(self, *a, **kw):
+        orig_pill_init(self, *a, **kw)
+        created_buttons.append(self)
+
+    def cap_strip(self, *a, **kw):
+        orig_strip_init(self, *a, **kw)
+        created_strips.append(self)
+
+    warnings = []
+    monkeypatch.setattr(gui_mod.PillButton, "__init__", cap_pill)
+    monkeypatch.setattr(gui_mod.BubbleCapsuleStrip, "__init__", cap_strip)
+    monkeypatch.setattr(gui_mod.messagebox, "askyesno", lambda *_a, **_kw: True)
+    monkeypatch.setattr(gui_mod.messagebox, "showwarning", lambda title, msg: warnings.append((title, msg)))
+
+    fake_root = tk.Toplevel(tk_session_root)
+    fake_root.withdraw()
+
+    def trigger_stress_and_pump():
+        for st in created_strips:
+            if "GPU" in st.title and not st.is_on:
+                st._on_click(None)
+        start_btn = next(b for b in created_buttons if "START TORTURE" in b.text)
+        start_btn.command()
+        # Pump root.after callbacks so on_stress_complete runs before destroy
+        for _ in range(10):
+            fake_root.update()
+            time.sleep(0.02)
+        try:
+            fake_root.destroy()
+        except tk.TclError:
+            pass
+
+    monkeypatch.setattr(fake_root, "mainloop", trigger_stress_and_pump)
+    monkeypatch.setattr(tk, "Tk", lambda *_a, **_kw: fake_root)
+
+    app._run_tkinter()
+
+    assert len(recorded_calls) == 1
+    assert set(recorded_calls[0]["confirmed_unmonitored_components"]) == {"CPU"}
+    assert not app.stress_engine.is_running
+    assert any("Thermal Sensor Required" in t or "UNMONITORED" in m for t, m in warnings)
+
+

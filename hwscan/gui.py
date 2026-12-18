@@ -1991,7 +1991,7 @@ class HardwareGauntletGUI:
                 messagebox.showwarning("Selection Required", "Please select at least one subsystem to stress test.")
                 return
 
-            confirm_unmonitored = False
+            confirmed_unmonitored: set[str] = set()
             probe = self.stress_engine.check_thermal_monitoring(test_cpu=c_on, test_gpu=g_on)
             if probe["unmonitored_components"]:
                 comps = ", ".join(probe["unmonitored_components"])
@@ -2006,7 +2006,7 @@ class HardwareGauntletGUI:
                 if not ok_unmon:
                     log_console(f"Stress test cancelled: unreadable temperature for {comps}.")
                     return
-                confirm_unmonitored = True
+                confirmed_unmonitored = {str(c).strip().upper() for c in probe["unmonitored_components"]}
                 dur = min(dur, cap)
 
             set_setting("stress_gpu", g_on)
@@ -2027,7 +2027,8 @@ class HardwareGauntletGUI:
                 gpu_vram_mb=256,
                 on_telemetry=on_stress_telemetry,
                 on_completion=on_stress_complete,
-                confirm_unmonitored=confirm_unmonitored,
+                confirm_unmonitored=bool(confirmed_unmonitored),
+                confirmed_unmonitored_components=confirmed_unmonitored,
             )
 
         def stop_stress():
