@@ -386,3 +386,37 @@ def test_run_portable_bat_finds_hwscan_windows_x64_exe(tmp_path):
         assert res_dist.returncode == 0
         assert f'LAUNCHED:"{tmp_path}\\dist\\hwscan-windows-x64.exe"' in res_dist.stdout
 
+
+def test_cli_kill_switch_and_resume_messages_are_honest(tmp_path, monkeypatch, capsys):
+    """CLI --kill-switch and --resume-controls must report persistence and next-check behavior honestly."""
+    import json
+    from hwscan.core import governance
+    import hwscan.cli as cli_mod
+
+    cfg = tmp_path / "controls.json"
+    cfg.write_text('{"master_kill_switch": false}', encoding="utf-8")
+    monkeypatch.setenv("HARDWARE_GAUNTLET_CONTROLS", str(cfg))
+    governance._KILL_SWITCH_ACTIVE.clear()
+
+    try:
+        capsys.readouterr()
+        monkeypatch.setattr(sys, "argv", ["hwscan", "--kill-switch"])
+        cli_mod.main()
+        out_kill = capsys.readouterr().out.lower()
+        assert json.loads(cfg.read_text(encoding="utf-8"))["master_kill_switch"] is True
+        assert "persist" in out_kill
+        assert "other running instances" in out_kill
+        assert "when they next check" in out_kill
+        assert "all automated, background, and network tasks halted" not in out_kill
+
+        monkeypatch.setattr(sys, "argv", ["hwscan", "--resume-controls"])
+        cli_mod.main()
+        out_res = capsys.readouterr().out.lower()
+        assert json.loads(cfg.read_text(encoding="utf-8"))["master_kill_switch"] is False
+        assert "persist" in out_res
+        assert "other running instances" in out_res
+        assert "when they next check" in out_res
+    finally:
+        governance._KILL_SWITCH_ACTIVE.clear()
+
+

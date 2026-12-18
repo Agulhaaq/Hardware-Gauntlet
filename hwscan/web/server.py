@@ -641,11 +641,17 @@ def start_server(
     host: str = "127.0.0.1",
     port: int = 8080,
     auth_token: Optional[str] = None,
-    require_auth: bool = False
+    require_auth: bool = False,
+    kill_check_interval: float = 1.0,
 ) -> None:
     """Start the Hardware Gauntlet web portal and API server."""
     try:
-        from hwscan.core.governance import is_feature_allowed, is_kill_switch_active, register_killable_worker
+        from hwscan.core.governance import (
+            is_feature_allowed,
+            is_kill_switch_active,
+            register_killable_worker,
+            unregister_killable_worker,
+        )
         if is_kill_switch_active() or not is_feature_allowed("allow_embedded_web_server"):
             print("[!] GOVERNANCE: Embedded web server is disabled by manual governance policy (allow_embedded_web_server=False or kill switch active).")
             print("[!] To enable, edit controls.json or run: python scripts/manual_control.py set allow_embedded_web_server on")
@@ -677,9 +683,50 @@ def start_server(
     print(f"[*] Hardware Gauntlet Web Portal running at http://{host}:{port}/{token_url_suffix}")
     if auth_token:
         print(f"[*] Security Token: {auth_token}")
-    print(f"[*] View live dashboard and OS downloads in your browser.")
+    print("[*] View live dashboard and OS downloads in your browser.")
+
+    stop_watch = threading.Event()
+    interval = max(0.01, float(kill_check_interval))
+
+    def _watch_kill_switch() -> None:
+        while not stop_watch.wait(timeout=interval):
+            killed = False
+            try:
+                if is_kill_switch_active() or not is_feature_allowed("allow_embedded_web_server"):
+                    killed = True
+            except Exception:
+                # Fail closed if governance controls become unreadable while serving
+                killed = True
+            if killed:
+                print("\n[!] GOVERNANCE: Kill switch active or web portal disabled; shutting down server.")
+                try:
+                    server.shutdown()
+                except Exception:
+                    pass
+                break
+
+    watch_thread = threading.Thread(target=_watch_kill_switch, daemon=True)
     try:
+        try:
+            should_abort = is_kill_switch_active() or not is_feature_allowed("allow_embedded_web_server")
+        except Exception:
+            should_abort = True
+        if should_abort:
+            print("[!] GOVERNANCE: Embedded web server aborted because kill switch activated before startup.")
+            return
+        watch_thread.start()
         server.serve_forever()
     except KeyboardInterrupt:
         print("\n[*] Server stopped.")
-        server.server_close()
+    finally:
+        stop_watch.set()
+        if watch_thread.is_alive():
+            watch_thread.join(timeout=1.0)
+        try:
+            unregister_killable_worker(server.shutdown)
+        except Exception:
+            pass
+        try:
+            server.server_close()
+        except Exception:
+            pass

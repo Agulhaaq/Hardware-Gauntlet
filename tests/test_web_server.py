@@ -193,3 +193,64 @@ def test_start_server_warns_only_on_non_loopback_host(monkeypatch, capsys):
     finally:
         HardwareServerHandler.auth_token = prev_token
 
+
+def test_start_server_shuts_down_when_kill_switch_activates_externally(tmp_path, monkeypatch):
+    """Web portal must periodically check controls/kill switch and shut down when active on disk."""
+    import hwscan.web.server as srv
+    from hwscan.core import governance
+
+    cfg = tmp_path / "controls.json"
+    cfg.write_text(
+        json.dumps({"allow_embedded_web_server": True, "master_kill_switch": False}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HARDWARE_GAUNTLET_CONTROLS", str(cfg))
+    governance._KILL_SWITCH_ACTIVE.clear()
+
+    port = get_free_port()
+    prev_token = HardwareServerHandler.auth_token
+    srv_thread = threading.Thread(
+        target=srv.start_server,
+        kwargs={
+            "host": "127.0.0.1",
+            "port": port,
+            "auth_token": TEST_TOKEN,
+            "kill_check_interval": 0.05,
+        },
+        daemon=True,
+    )
+    srv_thread.start()
+
+    try:
+        # Wait until live server accepts authenticated connections
+        ready = False
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            try:
+                req = urllib.request.Request(f"http://127.0.0.1:{port}/api/scan")
+                req.add_header("Authorization", f"Bearer {TEST_TOKEN}")
+                with urllib.request.urlopen(req, timeout=0.5) as resp:
+                    if resp.status == 200:
+                        ready = True
+                        break
+            except Exception:
+                time.sleep(0.05)
+        assert ready, "Web portal did not become ready in time"
+
+        # Simulate external CLI process toggling master_kill_switch on disk without in-memory flag
+        cfg.write_text(
+            json.dumps({"allow_embedded_web_server": True, "master_kill_switch": True}),
+            encoding="utf-8",
+        )
+
+        srv_thread.join(timeout=2.5)
+        assert not srv_thread.is_alive(), "Web portal did not shut down after external kill switch activation"
+    finally:
+        cfg.write_text(
+            json.dumps({"allow_embedded_web_server": True, "master_kill_switch": False}),
+            encoding="utf-8",
+        )
+        governance._KILL_SWITCH_ACTIVE.clear()
+        HardwareServerHandler.auth_token = prev_token
+
+
