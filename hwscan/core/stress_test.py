@@ -333,6 +333,9 @@ class StressTestEngine:
         if prev_thread is not None:
             prev_thread.join(timeout=3.0)
 
+        abort_summary: Optional[Dict[str, Any]] = None
+        master_thread: Optional[threading.Thread] = None
+        run_id = 0
         with self._state_lock:
             if self._is_running or (self._master_thread is not None and self._master_thread.is_alive()):
                 return
@@ -357,24 +360,79 @@ class StressTestEngine:
             try:
                 register_killable_worker(self.stop_test)
             except Exception as ex:
-                self._is_running = False
-                if on_completion:
-                    on_completion({
+                self._reset_run_state_locked(run_id)
+                abort_summary = {
+                    "status": "disabled",
+                    "message": f"Hardware stress testing blocked: kill-switch registration failed ({ex}).",
+                    "passed": False,
+                    "thermal_aborted": False,
+                }
+            else:
+                try:
+                    post_reg_killed = is_kill_switch_active()
+                    post_reg_allowed = is_feature_allowed("allow_stress_engine")
+                except Exception as ex:
+                    post_reg_killed = True
+                    post_reg_allowed = False
+                    abort_msg = f"Hardware stress testing blocked: post-registration governance check failed ({ex})."
+                else:
+                    abort_msg = "Hardware stress testing aborted: kill switch or governance block activated prior to launch."
+
+                if post_reg_killed or not post_reg_allowed:
+                    self._killed_by_switch = bool(post_reg_killed)
+                    self._reset_run_state_locked(run_id)
+                    abort_summary = {
                         "status": "disabled",
-                        "message": f"Hardware stress testing blocked: kill-switch registration failed ({ex}).",
+                        "message": abort_msg,
+                        "aborted_by_kill_switch": bool(post_reg_killed),
                         "passed": False,
                         "thermal_aborted": False,
-                    })
-                return
+                        "stability_status": "ABORTED (KILL SWITCH)" if post_reg_killed else "DISABLED (GOVERNANCE)",
+                    }
+                else:
+                    master_thread = threading.Thread(
+                        target=self._run_master,
+                        args=(duration_seconds, test_cpu, test_ram, test_disk, test_gpu, ram_mb, gpu_vram_mb, run_stop_event, run_id, probe, on_telemetry, on_completion),
+                        daemon=True
+                    )
+                    self._master_thread = master_thread
 
-            master_thread = threading.Thread(
-                target=self._run_master,
-                args=(duration_seconds, test_cpu, test_ram, test_disk, test_gpu, ram_mb, gpu_vram_mb, run_stop_event, run_id, probe, on_telemetry, on_completion),
-                daemon=True
-            )
-            self._master_thread = master_thread
+        if abort_summary is not None:
+            if on_completion:
+                on_completion(abort_summary)
+            return
 
-        master_thread.start()
+        assert master_thread is not None
+        try:
+            master_thread.start()
+        except Exception as ex:
+            with self._state_lock:
+                self._reset_run_state_locked(run_id)
+            if on_completion:
+                err_text = f"{type(ex).__name__}: {ex}" if str(ex) else type(ex).__name__
+                on_completion({
+                    "status": "error",
+                    "message": f"Hardware stress testing failed to launch coordinator thread: {err_text}",
+                    "error": err_text,
+                    "passed": False,
+                    "thermal_aborted": False,
+                    "stability_status": f"ERROR ({err_text})",
+                })
+
+    def _reset_run_state_locked(self, run_id: int) -> None:
+        """Reset engine run state, callbacks, and kill registration while holding _state_lock."""
+        if self._active_run_id == run_id:
+            self._is_running = False
+            self._master_thread = None
+            self._telemetry_callback = None
+            self._completion_callback = None
+            self._cpu_processes.clear()
+            self._mp_stop_event = None
+            try:
+                from hwscan.core.governance import unregister_killable_worker
+                unregister_killable_worker(self.stop_test)
+            except Exception:
+                pass
 
     def stop_test(self) -> None:
         """Signal all stress workers to stop immediately."""
@@ -671,6 +729,20 @@ class StressTestEngine:
             with deadline_lock:
                 deadline_state["effective_duration"] = effective_duration
                 deadline_state["deadline_mono"] = start_mono + effective_duration
+
+            # Final kill-switch gate right before launching any worker process/thread
+            try:
+                from hwscan.core.governance import is_kill_switch_active
+                if is_kill_switch_active():
+                    with self._state_lock:
+                        if run_id is None or self._active_run_id == run_id:
+                            self._killed_by_switch = True
+                    stop_ev.set()
+            except Exception:
+                with self._state_lock:
+                    if run_id is None or self._active_run_id == run_id:
+                        self._killed_by_switch = True
+                stop_ev.set()
 
             # 1. Launch CPU workers (all logical cores) bypassing GIL via multiprocessing
             if test_cpu and not stop_ev.is_set() and _monotonic() < deadline_state["deadline_mono"]:

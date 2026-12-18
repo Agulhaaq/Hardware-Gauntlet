@@ -838,6 +838,86 @@ def test_per_component_consent_blocks_unconfirmed_gpu_when_only_cpu_confirmed():
     assert allowed_completed[0]["unmonitored_components"] == ["CPU"]
 
 
+def test_kill_switch_activated_after_registration_aborts_before_spawning(monkeypatch):
+    """If kill switch engages right after register_killable_worker, start_test must abort before spawning."""
+    import threading
+    from hwscan.core import governance
+
+    engine = StressTestEngine()
+    completed = []
+    kill_state = {"active": False}
+
+    monkeypatch.setattr(engine, "get_cpu_temperature", lambda: 50.0)
+    monkeypatch.setattr(engine, "get_gpu_temperature", lambda: 50)
+    monkeypatch.setattr(governance, "is_kill_switch_active", lambda *_a, **_kw: kill_state["active"])
+
+    orig_register = governance.register_killable_worker
+
+    def register_and_trip_kill(cb):
+        orig_register(cb)
+        # Simulate concurrent kill switch activation immediately after callback registration
+        kill_state["active"] = True
+
+    monkeypatch.setattr(governance, "register_killable_worker", register_and_trip_kill)
+
+    thread_starts = []
+    monkeypatch.setattr(threading.Thread, "start", lambda self: thread_starts.append(self))
+
+    engine.start_test(
+        duration_seconds=5,
+        test_cpu=True,
+        test_ram=False,
+        test_disk=False,
+        test_gpu=False,
+        on_telemetry=lambda _d: None,
+        on_completion=completed.append,
+    )
+
+    assert len(thread_starts) == 0, "Master/worker threads must not start when kill switch re-check trips"
+    assert not engine.is_running
+    assert engine._master_thread is None
+    assert engine._completion_callback is None
+    assert engine.stop_test not in governance._REGISTERED_KILL_CALLBACKS
+    assert len(completed) == 1
+    assert completed[0]["passed"] is False
+
+
+def test_master_thread_start_failure_rolls_back_state_callback_and_registration(monkeypatch):
+    """If master_thread.start() raises, engine must roll back running flag, callbacks, and kill registration."""
+    import threading
+    from hwscan.core import governance
+
+    engine = StressTestEngine()
+    completed = []
+
+    monkeypatch.setattr(engine, "get_cpu_temperature", lambda: 50.0)
+    monkeypatch.setattr(engine, "get_gpu_temperature", lambda: 50)
+
+    def failing_start(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", failing_start)
+
+    engine.start_test(
+        duration_seconds=5,
+        test_cpu=True,
+        test_ram=False,
+        test_disk=False,
+        test_gpu=False,
+        on_telemetry=lambda _d: None,
+        on_completion=completed.append,
+    )
+
+    assert not engine.is_running
+    assert engine._master_thread is None
+    assert engine._telemetry_callback is None
+    assert engine._completion_callback is None
+    assert engine.stop_test not in governance._REGISTERED_KILL_CALLBACKS
+    assert len(completed) == 1
+    assert completed[0]["passed"] is False
+    assert "ERROR" in completed[0].get("stability_status", "")
+
+
 def test_gui_preflight_passes_confirmed_components_and_blocks_newly_unreadable_gpu(tmp_path, monkeypatch, tk_session_root):
     """GUI preflight passes confirmed set {'CPU'} into start_test; GPU turning unreadable must block."""
     import tkinter as tk
