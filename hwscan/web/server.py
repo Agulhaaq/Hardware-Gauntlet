@@ -4,13 +4,14 @@ import socketserver
 import time
 import secrets
 import html as html_lib
+import ipaddress
 import re
 import threading
 import logging
 from collections import defaultdict
 from typing import Optional, Dict, List
 from http.server import HTTPServer, BaseHTTPRequestHandler
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, quote
 
 logger = logging.getLogger(__name__)
 
@@ -224,10 +225,6 @@ PORTAL_HTML = """<!DOCTYPE html>
                     <li>NVIDIA / AMD / Intel GPU telemetry</li>
                 </ul>
                 <a href="/install.ps1" download="install.ps1" class="btn-download">Download Windows Script</a>
-                <div class="cmd-box">
-                    <span>irm {{SERVER_URL}}/install.ps1 | iex</span>
-                    <button class="copy-btn" onclick="copyText('irm {{SERVER_URL}}/install.ps1 | iex')">Copy</button>
-                </div>
             </div>
 
             <!-- macOS Card -->
@@ -246,10 +243,6 @@ PORTAL_HTML = """<!DOCTYPE html>
                     <li>Battery cycle & health condition audit</li>
                 </ul>
                 <a href="/install.sh" download="install.sh" class="btn-download">Download macOS Script</a>
-                <div class="cmd-box">
-                    <span>curl -fsSL {{SERVER_URL}}/install.sh | bash</span>
-                    <button class="copy-btn" onclick="copyText('curl -fsSL {{SERVER_URL}}/install.sh | bash')">Copy</button>
-                </div>
             </div>
 
             <!-- Linux Card -->
@@ -268,10 +261,6 @@ PORTAL_HTML = """<!DOCTYPE html>
                     <li>Server & Desktop hardware audit</li>
                 </ul>
                 <a href="/install.sh" download="install.sh" class="btn-download">Download Linux Script</a>
-                <div class="cmd-box">
-                    <span>curl -fsSL {{SERVER_URL}}/install.sh | bash</span>
-                    <button class="copy-btn" onclick="copyText('curl -fsSL {{SERVER_URL}}/install.sh | bash')">Copy</button>
-                </div>
             </div>
         </div>
 
@@ -283,8 +272,8 @@ PORTAL_HTML = """<!DOCTYPE html>
                     <p style="color: var(--text-dim); font-size: 0.9rem;">Real-time scan from host: <strong>{{HOSTNAME}}</strong></p>
                 </div>
                 <div class="btn-group">
-                    <a href="/export/html" class="btn-action">📄 Full HTML Report</a>
-                    <a href="/export/json" class="btn-action">💾 JSON API</a>
+                    <a href="/export/html{{EXPORT_TOKEN_QUERY}}" class="btn-action">📄 Full HTML Report</a>
+                    <a href="/export/json{{EXPORT_TOKEN_QUERY}}" class="btn-action">💾 JSON API</a>
                     <button onclick="refreshScan()" class="btn-action" style="cursor: pointer;">🔄 Refresh</button>
                 </div>
             </div>
@@ -349,12 +338,6 @@ PORTAL_HTML = """<!DOCTYPE html>
                 banner.innerHTML = `<span>🌐 Select your operating system below</span>`;
             }
         })();
-
-        function copyText(txt) {
-            navigator.clipboard.writeText(txt).then(() => {
-                alert("Command copied to clipboard: " + txt);
-            });
-        }
 
         function refreshScan() {
             const url = new URL(window.location.href);
@@ -545,15 +528,11 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
         force_refresh = query.get("refresh", [""])[0] in ("1", "true")
         report = self.engine.run_full_scan(force=force_refresh, ttl_seconds=5.0)
         html = PORTAL_HTML
-
-        # Resolve server base URL dynamically for multi-host and custom-port deployments
-        host_hdr = self.headers.get("Host")
-        if host_hdr:
-            clean_host = re.sub(r'[^a-zA-Z0-9.\-:]', '', host_hdr)
+        if self.auth_token:
+            token_query = f"?token={quote(self.auth_token, safe='')}"
+            html = html.replace("{{EXPORT_TOKEN_QUERY}}", html_lib.escape(token_query, quote=True))
         else:
-            clean_host = f"localhost:{self.server.server_port}"
-        server_url = f"http://{clean_host}"
-        html = html.replace("{{SERVER_URL}}", html_lib.escape(server_url))
+            html = html.replace("{{EXPORT_TOKEN_QUERY}}", "")
 
         html = html.replace("{{HOSTNAME}}", html_lib.escape(report.system.hostname))
         html = html.replace("{{OS_NAME}}", html_lib.escape(f"{report.system.os_name} ({report.system.os_arch})"))
@@ -640,6 +619,24 @@ fi
         self._write_body(script.encode("utf-8"))
 
 
+def is_loopback_host(host: str) -> bool:
+    """Return True only if *host* resolves syntactically to a loopback address."""
+    if not host:
+        return False
+    candidate = host.strip()
+    if candidate.startswith("[") and candidate.endswith("]"):
+        candidate = candidate[1:-1]
+    candidate = candidate.split("%", 1)[0].strip()
+    if not candidate:
+        return False
+    if candidate.rstrip(".").lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(candidate).is_loopback
+    except ValueError:
+        return False
+
+
 def start_server(
     host: str = "127.0.0.1",
     port: int = 8080,
@@ -661,6 +658,15 @@ def start_server(
         auth_token = secrets.token_hex(16)
 
     HardwareServerHandler.auth_token = auth_token
+
+    if not is_loopback_host(host):
+        warn_msg = (
+            f"[!] WARNING: Binding web portal to non-loopback host '{host}' over unencrypted HTTP. "
+            "Authentication tokens and hardware reports would travel unencrypted over the network; "
+            "use SSH port forwarding or a TLS reverse proxy instead."
+        )
+        logger.warning(warn_msg)
+        print(warn_msg)
 
     server = ThreadedHTTPServer((host, port), HardwareServerHandler)
     try:

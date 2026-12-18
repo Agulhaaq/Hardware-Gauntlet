@@ -631,7 +631,7 @@ def test_regression_no_shell_true_in_core_modules():
 
 
 def test_regression_portal_html_dynamic_server_url(test_server):
-    """Logic: Web portal embeds dynamic authority from Host header rather than hardcoded localhost:8080."""
+    """Logic: Host-derived curl/irm piped install commands are removed while static script links remain."""
     base_url, token = test_server
     url = f"{base_url}/"
     req = urllib.request.Request(url, method="GET")
@@ -639,9 +639,12 @@ def test_regression_portal_html_dynamic_server_url(test_server):
     req.add_header("Host", "custom-host:9999")
     with urllib.request.urlopen(req) as resp:
         html = resp.read().decode("utf-8")
-        assert "http://custom-host:9999/install.ps1" in html
-        assert "http://custom-host:9999/install.sh" in html
-        assert "http://localhost:8080/install.ps1" not in html
+        assert "custom-host:9999" not in html
+        assert "| iex" not in html
+        assert "| bash" not in html
+        assert "curl -fsSL" not in html
+        assert 'href="/install.ps1"' in html
+        assert 'href="/install.sh"' in html
 
 
 def test_regression_system_uptime_negative_boot_time_guard(monkeypatch):

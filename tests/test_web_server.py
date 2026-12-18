@@ -95,3 +95,97 @@ def test_web_server_method_not_allowed(running_server):
     assert exc_info.value.code == 405
     assert exc_info.value.headers.get("Allow") == "GET, HEAD"
     assert exc_info.value.headers.get("X-Content-Type-Options") == "nosniff"
+
+
+def test_web_portal_export_links_keep_token_and_drop_piped_install_commands(running_server):
+    import re
+    from urllib.parse import quote
+
+    special_token = "tok+a/b=c"
+    prev_token = HardwareServerHandler.auth_token
+    HardwareServerHandler.auth_token = special_token
+    try:
+        for auth_mode in ("bearer", "query"):
+            if auth_mode == "bearer":
+                req = urllib.request.Request(f"{running_server}/")
+                req.add_header("Authorization", f"Bearer {special_token}")
+            else:
+                req = urllib.request.Request(f"{running_server}/?token={quote(special_token, safe='')}")
+            req.add_header("Host", "custom-host:9999")
+
+            with urllib.request.urlopen(req) as resp:
+                assert resp.status == 200
+                html = resp.read().decode("utf-8")
+
+            # Export links must carry the URL-encoded token and resolve directly with 200 OK
+            html_match = re.search(r'href="(/export/html[^"]*)"', html)
+            json_match = re.search(r'href="(/export/json[^"]*)"', html)
+            assert html_match is not None, f"Missing /export/html href ({auth_mode})"
+            assert json_match is not None, f"Missing /export/json href ({auth_mode})"
+            expected_qs = f"?token={quote(special_token, safe='')}"
+            assert html_match.group(1) == f"/export/html{expected_qs}"
+            assert json_match.group(1) == f"/export/json{expected_qs}"
+
+            with urllib.request.urlopen(f"{running_server}{html_match.group(1)}") as exp_html:
+                assert exp_html.status == 200
+            with urllib.request.urlopen(f"{running_server}{json_match.group(1)}") as exp_json:
+                assert exp_json.status == 200
+
+            # Host-derived curl|bash and irm|iex install commands must be gone; direct links remain
+            assert "| iex" not in html
+            assert "| bash" not in html
+            assert "curl -fsSL" not in html
+            assert "irm " not in html
+            assert "custom-host:9999" not in html
+            assert 'href="/install.ps1"' in html
+            assert 'href="/install.sh"' in html
+    finally:
+        HardwareServerHandler.auth_token = prev_token
+
+
+def test_start_server_warns_only_on_non_loopback_host(monkeypatch, capsys):
+    import hwscan.web.server as srv
+
+    class DummyServer:
+        server_port = 8080
+
+        def __init__(self, addr, handler_cls):
+            self.addr = addr
+
+        def serve_forever(self):
+            return None
+
+        def shutdown(self):
+            return None
+
+        def server_close(self):
+            return None
+
+    monkeypatch.setattr(srv, "ThreadedHTTPServer", DummyServer)
+    monkeypatch.setattr(srv, "register_killable_worker", lambda fn: None, raising=False)
+
+    assert srv.is_loopback_host("127.0.0.1") is True
+    assert srv.is_loopback_host("localhost") is True
+    assert srv.is_loopback_host("::1") is True
+    assert srv.is_loopback_host("[::1]") is True
+    assert srv.is_loopback_host("0.0.0.0") is False
+    assert srv.is_loopback_host("::") is False
+    assert srv.is_loopback_host("192.168.1.25") is False
+    assert srv.is_loopback_host("") is False
+
+    for safe_host in ("127.0.0.1", "localhost", "::1"):
+        capsys.readouterr()
+        srv.start_server(host=safe_host, port=8080, auth_token="secret-tok")
+        cap_safe = capsys.readouterr()
+        combined_safe = (cap_safe.out + cap_safe.err).lower()
+        assert "unencrypted" not in combined_safe
+        assert "warning" not in combined_safe
+
+    capsys.readouterr()
+    srv.start_server(host="0.0.0.0", port=8080, auth_token="secret-tok")
+    cap_warn = capsys.readouterr()
+    combined = (cap_warn.out + cap_warn.err).lower()
+    assert "warning" in combined
+    assert "unencrypted" in combined
+    assert "token" in combined
+
