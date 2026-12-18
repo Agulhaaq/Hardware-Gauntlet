@@ -554,9 +554,22 @@ class StressTestEngine:
                 except Exception:
                     pass
 
-    def _gpu_worker(self, target_mb: int, stop_event: Optional[threading.Event] = None) -> None:
+    def _is_run_current_locked(self, run_id: Optional[int]) -> bool:
+        """Return whether run_id still matches the active run under _state_lock."""
+        return run_id is None or self._active_run_id == run_id
+
+    def _is_run_current(self, run_id: Optional[int]) -> bool:
+        """Thread-safe check for whether run_id still owns engine worker state."""
+        if run_id is None:
+            return True
+        with self._state_lock:
+            return self._active_run_id == run_id
+
+    def _gpu_worker(self, target_mb: int, stop_event: Optional[threading.Event] = None, run_id: Optional[int] = None) -> None:
         """Allocates GPU VRAM, writes bit patterns, and verifies memory integrity."""
         ev = stop_event or self._stop_event
+        if ev.is_set() or not self._is_run_current(run_id):
+            return
         cl = None
         try:
             if sys.platform == "win32":
@@ -621,32 +634,40 @@ class StressTestEngine:
                 chunk_size = 32 * 1024 * 1024
                 num_chunks = max(1, min(16, (target_mb * 1024 * 1024) // chunk_size))
                 for _ in range(num_chunks):
-                    if ev.is_set():
+                    if ev.is_set() or not self._is_run_current(run_id):
                         break
                     buf = cl.clCreateBuffer(ctx, 1, chunk_size, None, ctypes.byref(err))
                     if buf and err.value == 0:
                         buffers.append(buf)
 
-                self._gpu_tested_mb = (len(buffers) * chunk_size) // (1024 * 1024)
-                self._gpu_backend = "OpenCL VRAM"
+                wrote_opencl_meta = False
+                with self._state_lock:
+                    if not ev.is_set() and self._is_run_current_locked(run_id):
+                        self._gpu_tested_mb = (len(buffers) * chunk_size) // (1024 * 1024)
+                        self._gpu_backend = "OpenCL VRAM"
+                        wrote_opencl_meta = True
 
-                test_patterns = [b"\xaa" * chunk_size, b"\x55" * chunk_size, b"\x00" * chunk_size]
-                read_buffer = (ctypes.c_char * chunk_size)()
+                if wrote_opencl_meta:
+                    test_patterns = [b"\xaa" * chunk_size, b"\x55" * chunk_size, b"\x00" * chunk_size]
+                    read_buffer = (ctypes.c_char * chunk_size)()
 
-                pat_idx = 0
-                while not ev.is_set():
-                    pat = test_patterns[pat_idx % len(test_patterns)]
-                    pat_idx += 1
-                    raw_pat = (ctypes.c_char * chunk_size).from_buffer_copy(pat)
+                    pat_idx = 0
+                    while not ev.is_set() and self._is_run_current(run_id):
+                        pat = test_patterns[pat_idx % len(test_patterns)]
+                        pat_idx += 1
+                        raw_pat = (ctypes.c_char * chunk_size).from_buffer_copy(pat)
 
-                    for buf in buffers:
-                        if ev.is_set():
-                            break
-                        cl.clEnqueueWriteBuffer(queue, buf, 1, 0, chunk_size, raw_pat, 0, None, None)
-                        cl.clEnqueueReadBuffer(queue, buf, 1, 0, chunk_size, read_buffer, 0, None, None)
-                        if bytes(read_buffer) != pat:
-                            self._gpu_errors += 1
-                    time.sleep(0.05)
+                        for buf in buffers:
+                            if ev.is_set() or not self._is_run_current(run_id):
+                                break
+                            cl.clEnqueueWriteBuffer(queue, buf, 1, 0, chunk_size, raw_pat, 0, None, None)
+                            cl.clEnqueueReadBuffer(queue, buf, 1, 0, chunk_size, read_buffer, 0, None, None)
+                            if bytes(read_buffer) != pat:
+                                with self._state_lock:
+                                    if ev.is_set() or not self._is_run_current_locked(run_id):
+                                        break
+                                    self._gpu_errors += 1
+                        time.sleep(0.05)
             except Exception:
                 cl = None
             finally:
@@ -668,9 +689,12 @@ class StressTestEngine:
                             pass
 
         if cl is None:
-            self._gpu_backend = "Compute Sim"
-            self._gpu_tested_mb = min(target_mb, 128)
-            while not ev.is_set():
+            with self._state_lock:
+                if ev.is_set() or not self._is_run_current_locked(run_id):
+                    return
+                self._gpu_backend = "Compute Sim"
+                self._gpu_tested_mb = min(target_mb, 128)
+            while not ev.is_set() and self._is_run_current(run_id):
                 val = 0.0
                 for i in range(10000):
                     val += math.sin(i) * math.cos(i)
@@ -827,7 +851,7 @@ class StressTestEngine:
             # 4. Launch GPU VRAM worker
             if test_gpu:
                 if not stop_ev.is_set() and _monotonic() < deadline_state["deadline_mono"]:
-                    t = threading.Thread(target=self._gpu_worker, args=(gpu_vram_mb, stop_ev), daemon=True)
+                    t = threading.Thread(target=self._gpu_worker, args=(gpu_vram_mb, stop_ev, run_id), daemon=True)
                     t.start()
                     stage_threads.append(("GPU", t))
                 elif "GPU" not in skipped_stages:

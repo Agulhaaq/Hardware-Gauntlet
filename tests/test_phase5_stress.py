@@ -1204,4 +1204,183 @@ def test_gui_shows_incomplete_dialog_plainly_and_never_complete(monkeypatch, tk_
     assert "NOT PASSED" in msg
 
 
+def test_slow_gpu_worker_outliving_run_does_not_overwrite_run2_counters(monkeypatch):
+    """A slow GPU worker from Run 1 must not overwrite Run 2 GPU errors/backend/tested_mb."""
+    import ctypes
+    import sys
+    import threading
+    from types import SimpleNamespace
+    import hwscan.core.stress_test as st_mod
+
+    engine = StressTestEngine()
+
+    monkeypatch.setattr(st_mod.psutil, "cpu_percent", lambda interval=0.5: 10.0)
+    monkeypatch.setattr(st_mod.psutil, "virtual_memory", lambda: SimpleNamespace(percent=40.0))
+    monkeypatch.setattr(st_mod.psutil, "cpu_freq", lambda: SimpleNamespace(current=3000.0))
+    monkeypatch.setattr(engine, "get_cpu_temperature", lambda: 50.0)
+    monkeypatch.setattr(engine, "get_gpu_temperature", lambda: 55)
+    monkeypatch.setattr(engine, "get_gpu_utilization", lambda: 25)
+
+    worker1_in_read = threading.Event()
+    release_worker1 = threading.Event()
+    run2_started = threading.Event()
+
+    class _FakeOpenCL:
+        def __init__(self):
+            class _Fn:
+                def __init__(self, impl):
+                    self._impl = impl
+                    self.argtypes = []
+                    self.restype = None
+
+                def __call__(self, *args):
+                    return self._impl(*args)
+
+            def get_platforms(num_entries, platforms, num_platforms):
+                if num_platforms is not None:
+                    num_platforms._obj.value = 1
+                if platforms is not None:
+                    platforms[0] = 1
+                return 0
+
+            def get_devices(_plat, _dtype, _num_entries, devs, num_devs):
+                if num_devs is not None:
+                    num_devs._obj.value = 1
+                if devs is not None:
+                    devs[0] = 1
+                return 0
+
+            def create_ctx(_props, _num_dev, _devs, _pfn, _udata, err):
+                err._obj.value = 0
+                return 10
+
+            def create_queue(_ctx, _dev, _props, err):
+                err._obj.value = 0
+                return 20
+
+            def create_buf(_ctx, _flags, _size, _host_ptr, err):
+                err._obj.value = 0
+                return 30
+
+            def write_buf(*_args):
+                return 0
+
+            def read_buf(_queue, _buf, _block, _off, size, ptr, *_rest):
+                worker1_in_read.set()
+                # Outlive Run 1 teardown (1.5s join timeout) and stay paused until Run 2 is running
+                release_worker1.wait(timeout=8.0)
+                # Write non-matching bytes so without run_id guarding this triggers _gpu_errors += 1
+                ctypes.memset(ptr, 0xFF, size)
+                return 0
+
+            self.clGetPlatformIDs = _Fn(get_platforms)
+            self.clGetDeviceIDs = _Fn(get_devices)
+            self.clCreateContext = _Fn(create_ctx)
+            self.clCreateCommandQueue = _Fn(create_queue)
+            self.clCreateBuffer = _Fn(create_buf)
+            self.clEnqueueWriteBuffer = _Fn(write_buf)
+            self.clEnqueueReadBuffer = _Fn(read_buf)
+            self.clReleaseMemObject = _Fn(lambda *_a: 0)
+            self.clReleaseCommandQueue = _Fn(lambda *_a: 0)
+            self.clReleaseContext = _Fn(lambda *_a: 0)
+
+    fake_cl = _FakeOpenCL()
+    mode = {"use_opencl": True}
+
+    def fake_load_lib(_name):
+        if mode["use_opencl"]:
+            return fake_cl
+        raise OSError("No OpenCL")
+
+    class _FakeWindll:
+        @property
+        def OpenCL(self):
+            if mode["use_opencl"]:
+                return fake_cl
+            raise OSError("No OpenCL")
+
+    monkeypatch.setattr(st_mod.ctypes, "cdll", SimpleNamespace(LoadLibrary=fake_load_lib))
+    if sys.platform == "win32":
+        monkeypatch.setattr(st_mod.ctypes, "windll", _FakeWindll())
+
+    run1_results = []
+    run1_done = threading.Event()
+
+    def on_done1(summary):
+        run1_results.append(summary)
+        run1_done.set()
+
+    try:
+        # Run 1 uses fake OpenCL and stalls in clEnqueueReadBuffer
+        engine.start_test(
+            duration_seconds=5,
+            test_cpu=False,
+            test_ram=False,
+            test_disk=False,
+            test_gpu=True,
+            gpu_vram_mb=64,
+            on_completion=on_done1,
+        )
+        assert worker1_in_read.wait(timeout=4.0), "Run 1 GPU worker did not enter OpenCL read"
+
+        # Stop Run 1 while worker1 is still blocked in OpenCL read (outlives 1.5s join)
+        engine.stop_test()
+        assert run1_done.wait(timeout=4.0)
+
+        # Now start Run 2 on Compute Sim (32 MB, 0 errors), holding Run 2 open long enough for Run 1 to wake
+        mode["use_opencl"] = False
+        run2_results = []
+        run2_done = threading.Event()
+
+        def on_tel2(_data):
+            if not run2_started.is_set():
+                run2_started.set()
+                release_worker1.set()
+                # Wait long enough for slow Worker 1 to finish its post-read check if unguarded
+                time.sleep(0.25)
+
+        def on_done2(summary):
+            run2_results.append(summary)
+            run2_done.set()
+
+        engine.start_test(
+            duration_seconds=1,
+            test_cpu=False,
+            test_ram=False,
+            test_disk=False,
+            test_gpu=True,
+            gpu_vram_mb=32,
+            on_telemetry=on_tel2,
+            on_completion=on_done2,
+        )
+        assert run2_done.wait(timeout=6.0)
+        assert len(run2_results) == 1
+        assert run2_started.is_set()
+        assert run2_results[0]["gpu_vram_errors"] == 0, f"Run 1 corrupted Run 2 errors: {run2_results[0]}"
+        assert run2_results[0]["gpu_backend"] == "Compute Sim"
+        assert run2_results[0]["gpu_vram_tested_mb"] == 32
+        assert run2_results[0]["passed"] is True
+
+        # Also verify direct stale run_id worker cannot overwrite tested_mb/backend of newer active run
+        with engine._state_lock:
+            engine._active_run_id += 1
+            stale_run_id = engine._active_run_id
+            engine._active_run_id += 1
+            engine._gpu_backend = "NewRunBackend"
+            engine._gpu_tested_mb = 256
+            engine._gpu_errors = 0
+
+        stale_stop = threading.Event()
+        stale_t = threading.Thread(target=engine._gpu_worker, args=(64, stale_stop, stale_run_id), daemon=True)
+        stale_t.start()
+        stale_t.join(timeout=2.0)
+        assert engine._gpu_backend == "NewRunBackend"
+        assert engine._gpu_tested_mb == 256
+        assert engine._gpu_errors == 0
+    finally:
+        release_worker1.set()
+        engine.stop_test()
+
+
+
 
