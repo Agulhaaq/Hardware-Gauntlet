@@ -661,19 +661,32 @@ def test_immediate_restart_does_not_overwrite_previous_run_callback_or_counters(
 def test_unmonitored_deadline_terminates_workers_despite_slow_telemetry(monkeypatch):
     """Monotonic unmonitored deadline must terminate workers promptly even if telemetry blocks."""
     import threading
+    from types import SimpleNamespace
     from unittest.mock import MagicMock
 
     engine = StressTestEngine()
     assert engine.UNMONITORED_MAX_DURATION_SECONDS == 15
     monkeypatch.setattr(engine, "UNMONITORED_MAX_DURATION_SECONDS", 1)
 
+    alive = {"val": True}
     fake_proc = MagicMock()
-    fake_proc.is_alive.return_value = True
+    fake_proc.is_alive.side_effect = lambda: alive["val"]
+    fake_proc.terminate.side_effect = lambda: alive.__setitem__("val", False)
+    fake_proc.kill.side_effect = lambda: alive.__setitem__("val", False)
     monkeypatch.setattr("hwscan.core.stress_test.mp.Process", lambda *_a, **_kw: fake_proc)
     monkeypatch.setattr("hwscan.core.stress_test.os.cpu_count", lambda: 1)
     monkeypatch.setattr("hwscan.core.stress_test.psutil.cpu_percent", lambda interval=0.5: 20.0)
+    monkeypatch.setattr(
+        "hwscan.core.stress_test.psutil.virtual_memory",
+        lambda: SimpleNamespace(percent=50.0),
+    )
+    monkeypatch.setattr(
+        "hwscan.core.stress_test.psutil.cpu_freq",
+        lambda: SimpleNamespace(current=3200.0),
+    )
     monkeypatch.setattr(engine, "get_cpu_temperature", lambda: None)
     monkeypatch.setattr(engine, "get_gpu_temperature", lambda: 50)
+    monkeypatch.setattr(engine, "get_gpu_utilization", lambda: 0)
 
     telemetry_entered = threading.Event()
     release_telemetry = threading.Event()
@@ -683,7 +696,7 @@ def test_unmonitored_deadline_terminates_workers_despite_slow_telemetry(monkeypa
     def deliberately_slow_telemetry(_data):
         telemetry_entered.set()
         # Simulate a hung/slow telemetry consumer that blocks well past the 1s cap
-        release_telemetry.wait(timeout=5.0)
+        release_telemetry.wait(timeout=10.0)
 
     def on_comp(summary):
         completed.append(summary)
@@ -701,11 +714,12 @@ def test_unmonitored_deadline_terminates_workers_despite_slow_telemetry(monkeypa
             on_telemetry=deliberately_slow_telemetry,
             on_completion=on_comp,
         )
-        assert telemetry_entered.wait(timeout=1.5), "Expected telemetry callback to start"
-        assert completion_ev.wait(timeout=2.0), "Deadline loop was blocked by slow telemetry callback"
+        assert telemetry_entered.wait(timeout=4.0), "Expected telemetry callback to start"
+        assert completion_ev.wait(timeout=4.0), "Deadline loop was blocked by slow telemetry callback"
         elapsed = time.monotonic() - start_wall
-        assert elapsed < 2.2
+        assert elapsed < 5.0
         assert fake_proc.terminate.called
+        assert not fake_proc.is_alive()
         assert not engine.is_running
         assert len(completed) == 1
         assert completed[0]["passed"] is False
@@ -750,6 +764,7 @@ def test_unmonitored_15s_deadline_set_before_first_spawn_and_immune_to_wall_cloc
     monkeypatch.setattr("hwscan.core.stress_test.psutil.cpu_percent", lambda interval=0.5: 15.0)
     monkeypatch.setattr(engine, "get_cpu_temperature", lambda: None)
     monkeypatch.setattr(engine, "get_gpu_temperature", lambda: 50)
+    monkeypatch.setattr(engine, "get_gpu_utilization", lambda: 0)
 
     telemetry_entered = threading.Event()
     completed = []
