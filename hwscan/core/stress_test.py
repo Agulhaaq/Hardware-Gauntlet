@@ -981,17 +981,22 @@ class StressTestEngine:
             telemetry_thread.start()
 
             # Deadline enforcement loop that cannot be blocked by telemetry reads or callbacks
+            deadline_expired = False
             while not stop_ev.is_set():
                 mono_now = _monotonic()
                 with deadline_lock:
                     dl = deadline_state["deadline_mono"]
                     sim_done = deadline_state["sim_done"]
                 remaining = dl - mono_now
-                if sim_done or remaining <= 0:
+                if sim_done:
+                    break
+                if remaining <= 0:
+                    deadline_expired = True
                     break
                 stop_ev.wait(timeout=min(0.05, remaining))
         except Exception as ex:
             controller_error = f"{type(ex).__name__}: {ex}" if str(ex) else type(ex).__name__
+            deadline_expired = False
         finally:
             # Stop workers, terminate child processes, and join worker threads BEFORE state reset
             stop_ev.set()
@@ -1009,7 +1014,8 @@ class StressTestEngine:
                     pass
             if telemetry_thread is not None and telemetry_thread.is_alive():
                 try:
-                    telemetry_thread.join(timeout=0.1)
+                    # Wait cleanly for in-flight telemetry on normal/user stops; cut off promptly on deadline expiration
+                    telemetry_thread.join(timeout=0.1 if deadline_expired else 2.5)
                 except Exception:
                     pass
 
