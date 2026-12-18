@@ -9,6 +9,8 @@ import pytest
 
 
 def test_cli_version_flag():
+    from hwscan import __version__
+
     result = subprocess.run(
         [sys.executable, "-m", "hwscan.cli", "--version"],
         capture_output=True,
@@ -16,7 +18,8 @@ def test_cli_version_flag():
     )
     assert result.returncode == 0
     assert "Hardware Gauntlet" in result.stdout
-    assert "v1.0.0" in result.stdout
+    assert f"v{__version__}" in result.stdout
+    assert "1.1.0-rc1" in result.stdout
 
 
 def test_cli_health_check_flag():

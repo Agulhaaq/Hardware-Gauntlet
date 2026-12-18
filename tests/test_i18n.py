@@ -36,6 +36,15 @@ class TestI18n(unittest.TestCase):
         # Should gracefully fall back to English dictionary
         self.assertEqual(_t("btn.scan"), "▶ RUN SCAN")
 
+    def test_app_tag_interpolates_version_across_locales(self):
+        from hwscan import __version__
+
+        expected_prefix = f"v{__version__}"
+        for lang in ("en", "de", "es"):
+            set_locale(lang)
+            tag = _t("app.tag")
+            self.assertTrue(tag.startswith(expected_prefix), f"{lang}: {tag!r}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,7 +1,7 @@
 {
   "app.title": "SU SISTEMA — HARDWARE GAUNTLET",
   "app.subtitle": "Diagnóstico de hardware local puro y suite de integridad del sistema",
-  "app.tag": "v1.0.0 • Local Puro",
+  "app.tag": "v{version} • Local Puro",
   "btn.scan": "▶ EJECUTAR ANÁLISIS",
   "btn.scanning": "⏳ ANALIZANDO...",
   "btn.theme.light": "☀️ CLARO",

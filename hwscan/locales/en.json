@@ -1,7 +1,7 @@
 {
   "app.title": "YOUR SYSTEM — HARDWARE GAUNTLET",
   "app.subtitle": "Pure Local Hardware Diagnostics & System Integrity Suite",
-  "app.tag": "v1.0.0 • Pure Local",
+  "app.tag": "v{version} • Pure Local",
   "btn.scan": "▶ RUN SCAN",
   "btn.scanning": "⏳ SCANNING...",
   "btn.theme.light": "☀️ LIGHT",

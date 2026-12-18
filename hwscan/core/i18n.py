@@ -66,6 +66,10 @@ def _t(key: str, default: Optional[str] = None, **kwargs) -> str:
     if template is None:
         template = default if default is not None else key
 
+    if "{version}" in template and "version" not in kwargs:
+        from hwscan import __version__
+        kwargs = dict(kwargs, version=__version__)
+
     if kwargs:
         try:
             return template.format(**kwargs)

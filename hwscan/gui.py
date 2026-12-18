@@ -24,6 +24,8 @@ from typing import Optional, Dict, Any, Callable, Tuple, List, Sequence, Union
 
 from PIL import Image, ImageDraw, ImageTk
 
+from hwscan import __version__
+from hwscan.core.i18n import _t
 from hwscan.core.system_info import HardwareScannerEngine
 from hwscan.reporters.html_reporter import HTMLReporter
 from hwscan.reporters.json_reporter import JSONReporter
@@ -1089,7 +1091,7 @@ class HardwareGauntletGUI:
         themed_widgets["surface"].append(lbl_main_title)
         themed_widgets["text_primary"].append(lbl_main_title)
 
-        lbl_tag = tk.Label(title_row, text="v1.0.0 • Pure Local", font=("Segoe UI", 8, "bold"), padx=6, pady=1)
+        lbl_tag = tk.Label(title_row, text=_t("app.tag", default=f"v{__version__} • Pure Local", version=__version__), font=("Segoe UI", 8, "bold"), padx=6, pady=1)
         lbl_tag.pack(side=tk.LEFT, padx=(10, 0))
         themed_widgets["card_alts"].append(lbl_tag)
         themed_widgets["text_dim"].append(lbl_tag)

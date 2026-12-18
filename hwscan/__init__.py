@@ -22,6 +22,6 @@ def check_python_version(version_info: Optional[Tuple[int, ...]] = None) -> None
 
 check_python_version()
 
-__version__ = "1.0.0"
+__version__ = "1.1.0-rc1"
 __app_name__ = "Hardware Gauntlet"
 __author__ = "Hardware Gauntlet Team"
