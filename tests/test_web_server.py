@@ -173,19 +173,23 @@ def test_start_server_warns_only_on_non_loopback_host(monkeypatch, capsys):
     assert srv.is_loopback_host("192.168.1.25") is False
     assert srv.is_loopback_host("") is False
 
-    for safe_host in ("127.0.0.1", "localhost", "::1"):
-        capsys.readouterr()
-        srv.start_server(host=safe_host, port=8080, auth_token="secret-tok")
-        cap_safe = capsys.readouterr()
-        combined_safe = (cap_safe.out + cap_safe.err).lower()
-        assert "unencrypted" not in combined_safe
-        assert "warning" not in combined_safe
+    prev_token = HardwareServerHandler.auth_token
+    try:
+        for safe_host in ("127.0.0.1", "localhost", "::1"):
+            capsys.readouterr()
+            srv.start_server(host=safe_host, port=8080, auth_token=TEST_TOKEN)
+            cap_safe = capsys.readouterr()
+            combined_safe = (cap_safe.out + cap_safe.err).lower()
+            assert "unencrypted" not in combined_safe
+            assert "warning" not in combined_safe
 
-    capsys.readouterr()
-    srv.start_server(host="0.0.0.0", port=8080, auth_token="secret-tok")
-    cap_warn = capsys.readouterr()
-    combined = (cap_warn.out + cap_warn.err).lower()
-    assert "warning" in combined
-    assert "unencrypted" in combined
-    assert "token" in combined
+        capsys.readouterr()
+        srv.start_server(host="0.0.0.0", port=8080, auth_token=TEST_TOKEN)
+        cap_warn = capsys.readouterr()
+        combined = (cap_warn.out + cap_warn.err).lower()
+        assert "warning" in combined
+        assert "unencrypted" in combined
+        assert "token" in combined
+    finally:
+        HardwareServerHandler.auth_token = prev_token
 
