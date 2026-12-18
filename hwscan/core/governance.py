@@ -241,16 +241,21 @@ def trigger_kill_switch(config_path: Optional[str] = None, source: str = "manual
     _KILL_SWITCH_ACTIVE.set()
     _halt_all_registered_workers()
     success, msg = save_control_setting("master_kill_switch", True, config_path=config_path, source=source)
-    _log_audit_event("trigger_kill_switch", {"status": "ACTIVE"}, source=source)
-    return success, "MASTER KILL SWITCH ACTIVATED. All automated, background, and network tasks halted."
+    _log_audit_event("trigger_kill_switch", {"status": "ACTIVE", "persisted": success}, source=source)
+    if not success:
+        return False, f"In-memory kill switch activated, but failed to persist controls: {msg}"
+    return True, "MASTER KILL SWITCH ACTIVATED. All automated, background, and network tasks halted."
 
 
 def resume_from_kill_switch(config_path: Optional[str] = None, source: str = "manual_cli") -> Tuple[bool, str]:
     """Deactivate the master kill switch and restore normal policy enforcement."""
-    _KILL_SWITCH_ACTIVE.clear()
     success, msg = save_control_setting("master_kill_switch", False, config_path=config_path, source=source)
+    if not success:
+        _log_audit_event("resume_from_kill_switch_failed", {"reason": msg}, source=source)
+        return False, f"Failed to persist kill switch resume: {msg}"
+    _KILL_SWITCH_ACTIVE.clear()
     _log_audit_event("resume_from_kill_switch", {"status": "INACTIVE"}, source=source)
-    return success, "Master kill switch cleared. Normal manual control policies restored."
+    return True, "Master kill switch cleared. Normal manual control policies restored."
 
 
 def _failsafe_default(feature_name: str) -> bool:

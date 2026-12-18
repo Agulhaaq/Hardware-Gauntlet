@@ -191,14 +191,20 @@ def main():
     if args.kill_switch:
         from hwscan.core.governance import trigger_kill_switch
         success, msg = trigger_kill_switch(source="manual_cli")
-        print(f"[{'OK' if success else '!'}] {msg}")
-        return
+        if success:
+            print(f"[OK] {msg}")
+            return
+        print(f"[!] {msg}", file=sys.stderr)
+        sys.exit(1)
 
     if args.resume_controls:
         from hwscan.core.governance import resume_from_kill_switch
         success, msg = resume_from_kill_switch(source="manual_cli")
-        print(f"[{'OK' if success else '!'}] {msg}")
-        return
+        if success:
+            print(f"[OK] {msg}")
+            return
+        print(f"[!] {msg}", file=sys.stderr)
+        sys.exit(1)
 
     if args.control is not None:
         from hwscan.core.governance import save_control_setting, get_governance_status

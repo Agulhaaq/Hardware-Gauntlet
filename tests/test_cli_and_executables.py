@@ -237,3 +237,98 @@ def test_readme_matches_removed_features_and_build_order():
     build_idx = readme.index("### 4. Compiling Standalone Executables")
     pytest_idx = readme.index("### 5. Running the Automated Test Suite")
     assert build_idx < pytest_idx
+
+
+def test_cli_kill_switch_and_resume_exit_nonzero_and_print_reason_on_failure(monkeypatch, capsys):
+    """CLI --kill-switch and --resume-controls must exit non-zero and print failure reason if save fails."""
+    from hwscan.core import governance
+    import hwscan.cli as cli_mod
+
+    monkeypatch.setattr(
+        governance,
+        "save_control_setting",
+        lambda *_a, **_kw: (False, "Permission denied writing controls.json"),
+    )
+
+    governance._KILL_SWITCH_ACTIVE.clear()
+    monkeypatch.setattr(sys, "argv", ["hwscan", "--kill-switch"])
+    with pytest.raises(SystemExit) as exc_kill:
+        cli_mod.main()
+    assert exc_kill.value.code != 0
+    cap_kill = capsys.readouterr()
+    assert "Permission denied writing controls.json" in (cap_kill.out + cap_kill.err)
+
+    governance._KILL_SWITCH_ACTIVE.set()
+    monkeypatch.setattr(sys, "argv", ["hwscan", "--resume-controls"])
+    with pytest.raises(SystemExit) as exc_res:
+        cli_mod.main()
+    assert exc_res.value.code != 0
+    cap_res = capsys.readouterr()
+    assert "Permission denied writing controls.json" in (cap_res.out + cap_res.err)
+    governance._KILL_SWITCH_ACTIVE.clear()
+
+
+def test_gui_shows_error_when_kill_or_resume_save_fails(tmp_path, monkeypatch, tk_session_root):
+    """GUI must display an error dialog and sync UI cleanly when kill or resume persistence fails."""
+    import tkinter as tk
+    from unittest.mock import MagicMock
+    from hwscan.core import governance
+    import hwscan.gui as gui_mod
+
+    cfg = tmp_path / "controls.json"
+    monkeypatch.setenv("HARDWARE_GAUNTLET_CONTROLS", str(cfg))
+    cfg.write_text('{"master_kill_switch": false}', encoding="utf-8")
+    governance._KILL_SWITCH_ACTIVE.clear()
+
+    monkeypatch.setattr(
+        governance,
+        "save_control_setting",
+        lambda *_a, **_kw: (False, "Read-only controls.json"),
+    )
+
+    app = gui_mod.HardwareGauntletGUI()
+    monkeypatch.setattr(app.engine, "run_full_scan", MagicMock())
+
+    created_buttons = []
+    orig_pill_init = gui_mod.PillButton.__init__
+
+    def cap_pill(self, *a, **kw):
+        orig_pill_init(self, *a, **kw)
+        created_buttons.append(self)
+
+    errors = []
+    monkeypatch.setattr(gui_mod.PillButton, "__init__", cap_pill)
+    monkeypatch.setattr(gui_mod.messagebox, "showerror", lambda title, msg: errors.append((title, msg)))
+
+    fake_root = tk.Toplevel(tk_session_root)
+    fake_root.withdraw()
+
+    def test_kill_then_resume_failures():
+        kill_btn = next(b for b in created_buttons if "KILL SWITCH" in b.text)
+
+        # 1. Trigger kill while save fails -> error shown
+        kill_btn.command()
+        assert len(errors) == 1
+        assert "Read-only controls.json" in errors[0][1]
+
+        # 2. Force active state on disk and click again (resume) while save still fails
+        cfg.write_text('{"master_kill_switch": true}', encoding="utf-8")
+        governance._KILL_SWITCH_ACTIVE.set()
+        kill_btn.command()
+        assert len(errors) == 2
+        assert "Read-only controls.json" in errors[1][1]
+        # Resume failed on disk, so button must stay on RESUME ALL (not falsely cleared!)
+        assert "RESUME ALL" in kill_btn.text
+
+        try:
+            fake_root.destroy()
+        except tk.TclError:
+            pass
+
+    monkeypatch.setattr(fake_root, "mainloop", test_kill_then_resume_failures)
+    monkeypatch.setattr(tk, "Tk", lambda *_a, **_kw: fake_root)
+
+    try:
+        app._run_tkinter()
+    finally:
+        governance._KILL_SWITCH_ACTIVE.clear()

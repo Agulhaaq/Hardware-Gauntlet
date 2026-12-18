@@ -1237,12 +1237,22 @@ class HardwareGauntletGUI:
 
         def toggle_gui_kill_switch():
             if is_kill_switch_active():
-                resume_from_kill_switch(source="manual_gui")
-                _sync_kill_switch_ui(False)
+                success, msg = resume_from_kill_switch(source="manual_gui")
+                active_now = is_kill_switch_active()
+                _sync_kill_switch_ui(active_now)
+                if not success:
+                    lbl_subtitle.config(text=f"Failed to resume controls: {msg}")
+                    messagebox.showerror("Governance Save Error", f"Could not persist kill-switch resume:\n\n{msg}")
+                    return
                 lbl_subtitle.config(text="Master kill switch CLEARED. Normal policies restored.")
             else:
-                trigger_kill_switch(source="manual_gui")
-                _sync_kill_switch_ui(True)
+                success, msg = trigger_kill_switch(source="manual_gui")
+                active_now = is_kill_switch_active()
+                _sync_kill_switch_ui(active_now)
+                if not success:
+                    lbl_subtitle.config(text=f"Kill switch halted local tasks, but save failed: {msg}")
+                    messagebox.showerror("Governance Save Error", f"In-memory tasks halted, but could not persist kill switch:\n\n{msg}")
+                    return
                 lbl_subtitle.config(text="🛑 MASTER KILL SWITCH ACTIVATED. All background workers & tasks halted.")
 
         btn_kill = PillButton(
