@@ -335,3 +335,54 @@ def test_gui_shows_error_when_kill_or_resume_save_fails(tmp_path, monkeypatch, t
         app._run_tkinter()
     finally:
         governance._KILL_SWITCH_ACTIVE.clear()
+
+
+def test_run_portable_bat_finds_hwscan_windows_x64_exe(tmp_path):
+    """Run-Portable.bat must detect hwscan-windows-x64.exe in root or dist alongside HardwareGauntlet.exe."""
+    import os
+    import subprocess
+    import sys
+
+    bat_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "Run-Portable.bat")
+    with open(bat_path, "r", encoding="utf-8") as f:
+        bat_text = f.read()
+
+    assert '"%~dp0HardwareGauntlet.exe"' in bat_text
+    assert '"%~dp0hwscan-windows-x64.exe"' in bat_text
+    assert '"%~dp0dist\\HardwareGauntlet.exe"' in bat_text
+    assert '"%~dp0dist\\hwscan-windows-x64.exe"' in bat_text
+
+    if sys.platform == "win32":
+        # Execute real cmd.exe evaluation against a non-spawning harness copy of Run-Portable.bat
+        harness_text = bat_text.replace('start "" ', "echo LAUNCHED:").replace("\nexit\n", "\nexit /b 0\n")
+        harness_bat = tmp_path / "Run-Portable.bat"
+
+        # Case 1: hwscan-windows-x64.exe beside launcher
+        harness_bat.write_text(harness_text, encoding="utf-8")
+        root_exe = tmp_path / "hwscan-windows-x64.exe"
+        root_exe.write_bytes(b"")
+        res_root = subprocess.run(
+            ["cmd", "/c", str(harness_bat)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        assert res_root.returncode == 0
+        assert f'LAUNCHED:"{tmp_path}\\hwscan-windows-x64.exe"' in res_root.stdout
+
+        # Case 2: dist\hwscan-windows-x64.exe
+        root_exe.unlink()
+        (tmp_path / "dist").mkdir()
+        dist_exe = tmp_path / "dist" / "hwscan-windows-x64.exe"
+        dist_exe.write_bytes(b"")
+        res_dist = subprocess.run(
+            ["cmd", "/c", str(harness_bat)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        assert res_dist.returncode == 0
+        assert f'LAUNCHED:"{tmp_path}\\dist\\hwscan-windows-x64.exe"' in res_dist.stdout
+

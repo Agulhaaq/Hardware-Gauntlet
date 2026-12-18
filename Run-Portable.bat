@@ -13,15 +13,25 @@ if exist "%~dp0HardwareGauntlet.exe" (
     exit
 )
 
+if exist "%~dp0hwscan-windows-x64.exe" (
+    start "" "%~dp0hwscan-windows-x64.exe"
+    exit
+)
+
 if exist "%~dp0dist\HardwareGauntlet.exe" (
     start "" "%~dp0dist\HardwareGauntlet.exe"
+    exit
+)
+
+if exist "%~dp0dist\hwscan-windows-x64.exe" (
+    start "" "%~dp0dist\hwscan-windows-x64.exe"
     exit
 )
 
 where python >nul 2>&1
 if errorlevel 1 (
     echo [!] Error: Python 3.11 or newer was not found on PATH.
-    echo     Install Python 3.11+ or place HardwareGauntlet.exe beside this launcher.
+    echo     Install Python 3.11+ or place HardwareGauntlet.exe or hwscan-windows-x64.exe beside this launcher.
     pause
     exit /b 1
 )
