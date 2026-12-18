@@ -1,10 +1,6 @@
 """Network Interfaces Scanner for Hardware Gauntlet."""
 
-import os
-import sys
-import platform
 import socket
-from typing import List
 
 try:
     import psutil
@@ -13,7 +9,6 @@ except ImportError:
 
 from hwscan.scanners.base import BaseScanner
 from hwscan.core.models import NetworkInfo, NetworkInterface
-from hwscan.core.utils import run_command
 
 
 class NetworkScanner(BaseScanner):

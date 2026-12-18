@@ -1,5 +1,4 @@
-"""Markdown Report Exporter for Hardware Gauntlet."""
-
+import os
 from hwscan.core.models import HardwareReport
 from hwscan.core.utils import format_bytes, format_hz
 
@@ -7,12 +6,16 @@ from hwscan.core.utils import format_bytes, format_hz
 class MarkdownReporter:
     """Generates clean GitHub Flavored Markdown diagnostic reports."""
 
-    def to_markdown(self, report: HardwareReport) -> str:
+    def to_markdown(self, report: HardwareReport, anonymize: bool = False) -> str:
+        if anonymize:
+            from hwscan.core.anonymizer import anonymize_report
+            report = anonymize_report(report)
         md = []
         md.append(f"# ⚡ Hardware Gauntlet Diagnostic Report")
         md.append(f"**Generated:** {report.system.timestamp}  ")
         md.append(f"**Host:** `{report.system.hostname}` | **OS:** {report.system.os_name} ({report.system.os_arch})  ")
-        md.append(f"**Health Score:** **{report.health_score} / 100**  ")
+        status_lbl = getattr(report, "health_status", "")
+        md.append(f"**Health Score:** **{report.health_score} / 100**" + (f" ({status_lbl})" if status_lbl else "") + "  ")
         md.append("")
 
         # Diagnostics Warnings
@@ -39,6 +42,7 @@ class MarkdownReporter:
         md.append("## 🧠 Processor (CPU)")
         md.append(f"- **Model:** {report.cpu.model}")
         md.append(f"- **Cores / Threads:** {report.cpu.physical_cores} Physical Cores / {report.cpu.logical_cores} Threads")
+        md.append(f"- **Base Clock:** {format_hz(report.cpu.base_clock_mhz)}")
         md.append(f"- **Max Clock:** {format_hz(report.cpu.max_clock_mhz)}")
         md.append(f"- **Cache:** L2: {report.cpu.cache_l2} | L3: {report.cpu.cache_l3}")
         md.append(f"- **Features:** {', '.join(report.cpu.features)}")
@@ -53,7 +57,8 @@ class MarkdownReporter:
             md.append("| Slot | Capacity | Type | Speed | Manufacturer | Part Number |")
             md.append("| :--- | :--- | :--- | :--- | :--- | :--- |")
             for m in report.memory.modules:
-                md.append(f"| {m.bank_label} | {m.capacity_formatted} | {m.memory_type} | {m.speed_mhz} MHz | {m.manufacturer} | {m.part_number} |")
+                speed_str = f"{m.speed_mhz} MHz" if m.speed_mhz and m.speed_mhz > 0 else "N/A"
+                md.append(f"| {m.bank_label} | {m.capacity_formatted} | {m.memory_type} | {speed_str} | {m.manufacturer} | {m.part_number} |")
         md.append("")
 
         # Graphics (GPU)
@@ -92,6 +97,9 @@ class MarkdownReporter:
 
         return "\n".join(md)
 
-    def write_file(self, report: HardwareReport, filepath: str) -> None:
+    def write_file(self, report: HardwareReport, filepath: str, anonymize: bool = False) -> None:
+        parent = os.path.dirname(os.path.abspath(filepath))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
         with open(filepath, "w", encoding="utf-8") as f:
-            f.write(self.to_markdown(report))
+            f.write(self.to_markdown(report, anonymize=anonymize))

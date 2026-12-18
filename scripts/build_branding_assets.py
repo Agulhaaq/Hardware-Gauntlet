@@ -1,11 +1,34 @@
 """Build branding assets for Hardware Gauntlet from source image."""
 import os
+import sys
 import base64
 import numpy as np
 from PIL import Image, ImageDraw
 
+
+def resolve_source_image() -> str:
+    """Resolve path to the brand emblem source image."""
+    # 1. Command-line argument
+    if len(sys.argv) > 1 and os.path.exists(sys.argv[1]):
+        return os.path.abspath(sys.argv[1])
+    # 2. Environment variable
+    env_src = os.environ.get("BRANDING_SRC")
+    if env_src and os.path.exists(env_src):
+        return os.path.abspath(env_src)
+    # 3. Repository assets/logo_source.png
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    local_source = os.path.join(repo_root, "assets", "logo_source.png")
+    if os.path.exists(local_source):
+        return os.path.abspath(local_source)
+    # 4. Fallback: local original
+    local_orig = os.path.join(repo_root, "assets", "logo_original.jpg")
+    if os.path.exists(local_orig):
+        return os.path.abspath(local_orig)
+    raise FileNotFoundError("Could not find brand emblem source image. Provide as argument or place in assets/logo_source.png")
+
+
 def build_assets():
-    src_path = r"C:/Users/agulh/.gemini/antigravity/brain/4af674bf-8467-4808-baa3-d130b14d0146/.user_uploaded/media_1791315361007.png"
+    src_path = resolve_source_image()
     assets_dir = os.path.abspath("assets")
     os.makedirs(assets_dir, exist_ok=True)
 

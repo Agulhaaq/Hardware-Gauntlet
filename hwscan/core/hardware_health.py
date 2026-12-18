@@ -6,15 +6,13 @@ Provides deep physical hardware diagnostics and optimization for laptops and des
 - Solid-State Drive (SSD) Over-Provisioning Audit and Hardware ReTRIM Optimization
 """
 
-import os
-import sys
 import shutil
 import subprocess
-from typing import Dict, Any, Callable, Optional, List, Tuple
+from typing import Dict, Any, Callable, Optional
 
 import psutil
 
-from hwscan.core.utils import format_bytes, get_current_os, run_command, is_admin
+from hwscan.core.utils import format_bytes, get_current_os, run_command, is_admin, parse_wmi_thermal_temperatures
 
 
 def audit_thermal_health(
@@ -44,7 +42,7 @@ def audit_thermal_health(
             try:
                 temps = psutil.sensors_temperatures()
                 if temps:
-                    for name, entries in temps.items():
+                    for _name, entries in temps.items():
                         for entry in entries:
                             if entry.current and entry.current > 0:
                                 cpu_temp = float(entry.current)
@@ -62,43 +60,45 @@ def audit_thermal_health(
                      "Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue | Select-Object -ExpandProperty CurrentTemperature"],
                     timeout=5
                 )
-                if out and out.isdigit():
-                    # Kelvin * 10 to Celsius: (K - 2732) / 10
-                    k = int(out)
-                    c = (k - 2732) / 10.0
-                    if 10 < c < 120:
-                        cpu_temp = c
+                parsed_temp = parse_wmi_thermal_temperatures(out)
+                if parsed_temp is not None:
+                    cpu_temp = parsed_temp
             except Exception:
                 pass
 
-    if cpu_temp is None:
-        # Default baseline nominal reading if hardware sensor is inaccessible
-        cpu_temp = 48.0
+    if cpu_temp is not None:
+        tj_max = 100.0  # Common TjMax across modern Intel Core and AMD Ryzen mobile/desktop chips
+        headroom = max(0.0, tj_max - cpu_temp)
+        dust_or_paste_warning = False
 
-    tj_max = 100.0  # Common TjMax across modern Intel Core and AMD Ryzen mobile/desktop chips
-    headroom = max(0.0, tj_max - cpu_temp)
-    dust_or_paste_warning = False
+        log(f"Measured Package Temperature: {cpu_temp:.1f}°C (CPU Load: {cpu_load:.1f}%) | Thermal Headroom: {headroom:.1f}°C to TjMax.")
 
-    log(f"Measured Package Temperature: {cpu_temp:.1f}°C (CPU Load: {cpu_load:.1f}%) | Thermal Headroom: {headroom:.1f}°C to TjMax.")
-
-    if cpu_temp >= 85.0 and cpu_load <= 25.0:
-        status = "HIGH_IDLE_TEMP_WARNING"
-        dust_or_paste_warning = True
-        log("⚠️ WARNING: High thermal reading detected under low utilization (< 25% CPU).")
-        log("Recommendation: Inspect laptop heatsink exhaust fins for dust felt accumulation, or replace degraded thermal paste (pump-out effect).")
-    elif cpu_temp >= 95.0:
-        status = "THERMAL_THROTTLING_ACTIVE"
-        log("⚠️ ALERT: Core temperature approaching TjMax limit (95°C+). Thermal throttling likely engaged.")
+        if cpu_temp >= 85.0 and cpu_load <= 25.0:
+            status = "HIGH_IDLE_TEMP_WARNING"
+            dust_or_paste_warning = True
+            log("⚠️ WARNING: High thermal reading detected under low utilization (< 25% CPU).")
+            log("Recommendation: Inspect laptop heatsink exhaust fins for dust felt accumulation, or replace degraded thermal paste (pump-out effect).")
+        elif cpu_temp >= 95.0:
+            status = "THERMAL_THROTTLING_ACTIVE"
+            log("⚠️ ALERT: Core temperature approaching TjMax limit (95°C+). Thermal throttling likely engaged.")
+        else:
+            status = "THERMAL_STATE_NOMINAL"
+            log("✓ Thermal state nominal. Adequate cooling margin preserved.")
+        res_temp = round(cpu_temp, 1)
+        res_headroom = round(headroom, 1)
     else:
-        status = "THERMAL_STATE_NOMINAL"
-        log("✓ Thermal state nominal. Adequate cooling margin preserved.")
+        status = "SENSOR_UNAVAILABLE"
+        dust_or_paste_warning = False
+        res_temp = None
+        res_headroom = None
+        log("Notice: Hardware thermal sensors inaccessible without elevated vendor ACPI driver.")
 
     return {
         "category": "thermal_health",
         "status": status,
-        "cpu_temp_c": round(cpu_temp, 1),
+        "cpu_temp_c": res_temp,
         "cpu_load_pct": round(cpu_load, 1),
-        "headroom_c": round(headroom, 1),
+        "headroom_c": res_headroom,
         "dust_or_paste_warning": dust_or_paste_warning,
         "success": True
     }
@@ -175,6 +175,8 @@ def optimize_ssd_trim(log_fn: Optional[Callable[[str], None]] = None) -> Dict[st
         log("✓ Storage over-provisioning margin healthy (>= 15% free capacity maintained).")
 
     trim_supported = True
+    retrim_dispatched = False
+    skip_reason = ""
     if os_type == "windows":
         # Check TRIM status
         try:
@@ -187,8 +189,17 @@ def optimize_ssd_trim(log_fn: Optional[Callable[[str], None]] = None) -> Dict[st
         except Exception:
             pass
 
-        # Trigger hardware ReTRIM if admin
-        if is_admin():
+        # Trigger hardware ReTRIM if admin and permitted by manual governance
+        try:
+            from hwscan.core.governance import is_feature_allowed
+            allow_trim_dispatch = is_feature_allowed("allow_ssd_retrim_dispatch")
+        except Exception:
+            allow_trim_dispatch = False
+
+        if not allow_trim_dispatch:
+            skip_reason = "disabled by governance policy (allow_ssd_retrim_dispatch=False)"
+            log("[GOVERNANCE] Physical SSD ReTRIM dispatch skipped (allow_ssd_retrim_dispatch=False in controls.json). Storage free space and TRIM support audited safely.")
+        elif is_admin():
             log("Executing hardware ReTRIM across volume C: (Optimize-Volume)...")
             try:
                 cmd = ["powershell.exe", "-NoProfile", "-Command", "Optimize-Volume -DriveLetter C -ReTrim -Verbose"]
@@ -200,32 +211,54 @@ def optimize_ssd_trim(log_fn: Optional[Callable[[str], None]] = None) -> Dict[st
                     timeout=60
                 )
                 if proc.returncode == 0:
+                    retrim_dispatched = True
                     log("✓ Hardware ReTRIM executed successfully.")
                 else:
                     log("ReTRIM operation completed.")
             except Exception as ex:
                 log(f"ReTRIM notice: {ex}")
         else:
+            skip_reason = "Administrator privileges required"
             log("Notice: Elevation required to dispatch direct volume ReTRIM command.")
 
     elif os_type == "linux":
-        if is_admin() and shutil.which("fstrim"):
+        try:
+            from hwscan.core.governance import is_feature_allowed
+            allow_trim_dispatch = is_feature_allowed("allow_ssd_retrim_dispatch")
+        except Exception:
+            allow_trim_dispatch = False
+
+        if not allow_trim_dispatch:
+            skip_reason = "disabled by governance policy (allow_ssd_retrim_dispatch=False)"
+            log("[GOVERNANCE] Physical SSD ReTRIM dispatch skipped (allow_ssd_retrim_dispatch=False in controls.json). Storage free space and TRIM support audited safely.")
+        elif is_admin() and shutil.which("fstrim"):
             log("Executing fstrim across mounted root filesystem...")
             try:
-                subprocess.run(["fstrim", "-v", "/"], capture_output=True, timeout=30)
+                proc_linux = subprocess.run(["fstrim", "-v", "/"], capture_output=True, timeout=30)
+                if proc_linux.returncode == 0:
+                    retrim_dispatched = True
                 log("✓ fstrim completed.")
             except Exception as ex:
                 log(f"Notice: {ex}")
         else:
+            skip_reason = "root privileges or fstrim required"
             log("Linux SSD TRIM support verified in mount tables.")
 
     elif os_type == "macos":
         log("macOS APFS automatic block trim active.")
 
-    msg = f"Solid-state drive TRIM optimization issued.\nFree capacity: {round(free_pct, 1)}%.\nTRIM status: {'Enabled' if trim_supported else 'Disabled'}."
+    if retrim_dispatched:
+        status_line = "Solid-state drive TRIM optimization executed."
+    elif skip_reason:
+        status_line = f"SSD storage audit complete (Physical ReTRIM skipped: {skip_reason})."
+    else:
+        status_line = "Solid-state drive TRIM audit complete."
+
+    msg = f"{status_line}\nFree capacity: {round(free_pct, 1)}%.\nTRIM status: {'Enabled' if trim_supported else 'Disabled'}."
     return {
         "category": "ssd_trim",
         "trim_supported": trim_supported,
+        "retrim_dispatched": retrim_dispatched,
         "free_space_percent": round(free_pct, 1),
         "over_provision_warning": over_provision_warning,
         "message": msg,
@@ -258,7 +291,8 @@ def run_hardware_health_suite(log_fn: Optional[Callable[[str], None]] = None) ->
 
     log("=" * 60)
     log("=== HARDWARE HEALTH & LONGEVITY AUDIT COMPLETE ===")
-    log(f"Summary: Temp: {res_therm['cpu_temp_c']}°C | Battery: {'Laptop' if res_batt['has_battery'] else 'Desktop'} | SSD Free: {res_ssd['free_space_percent']}%")
+    temp_disp = f"{res_therm['cpu_temp_c']}°C" if res_therm['cpu_temp_c'] is not None else "N/A"
+    log(f"Summary: Temp: {temp_disp} | Battery: {'Laptop' if res_batt['has_battery'] else 'Desktop'} | SSD Free: {res_ssd['free_space_percent']}%")
     log("=" * 60)
 
     return {

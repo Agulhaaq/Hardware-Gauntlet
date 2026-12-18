@@ -11,6 +11,7 @@ import json
 import zipfile
 import datetime
 import platform
+import re
 from typing import Optional, Dict, Any
 
 from hwscan import __version__, __app_name__
@@ -40,7 +41,7 @@ class DiagnosticBundleReporter:
             f"OS / Kernel  : {report.system.os_name} {report.system.os_version} ({report.system.os_arch})",
             f"Kernel Build : {report.system.kernel} (Build {report.system.os_build})",
             f"Uptime       : {report.system.uptime_formatted}",
-            f"Health Score : {report.health_score} / 100",
+            f"Health Score : {report.health_score} / 100 ({getattr(report, 'health_status', '') or ('HEALTHY' if report.health_score >= 85 else ('ATTENTION' if report.health_score >= 70 else 'CRITICAL'))})",
             "-" * 72,
             "PROCESSOR (CPU):",
             f"  Model      : {report.cpu.model}",
@@ -75,7 +76,7 @@ class DiagnosticBundleReporter:
         for idx, d in enumerate(report.storage.physical_disks, 1):
             wear_str = f" | Wear: {d.wear_percent}%" if d.wear_percent is not None else ""
             lines.append(f"  Disk #{idx}   : {d.model} ({d.media_type} - {d.size_formatted} - {d.smart_status}{wear_str})")
-        for idx, p in enumerate(report.storage.partitions, 1):
+        for _idx, p in enumerate(report.storage.partitions, 1):
             lines.append(f"    Mount {p.mountpoint}: {p.fstype} | {p.used_formatted} / {p.total_formatted} ({p.percent}%)")
 
         lines.extend([
@@ -97,14 +98,19 @@ class DiagnosticBundleReporter:
         lines.append("=" * 72)
         return "\n".join(lines) + "\n"
 
-    def generate_environment_metadata(self) -> Dict[str, Any]:
+    def generate_environment_metadata(self, anonymize: bool = False) -> Dict[str, Any]:
         """Collect execution environment diagnostics."""
+        exec_path = sys.executable
+        if anonymize:
+            from hwscan.core.anonymizer import scrub_pii_text
+            exec_path = scrub_pii_text(exec_path)
+
         return {
             "app_name": __app_name__,
             "app_version": __version__,
             "python_version": sys.version,
             "platform": platform.platform(),
-            "executable_path": sys.executable,
+            "executable_path": exec_path,
             "is_frozen": getattr(sys, "frozen", False),
             "pid": os.getpid(),
             "exported_at": datetime.datetime.now().isoformat(),
@@ -113,12 +119,18 @@ class DiagnosticBundleReporter:
     def create_bundle(
         self,
         report: HardwareReport,
-        output_zip: Optional[str] = None
+        output_zip: Optional[str] = None,
+        anonymize: bool = False
     ) -> str:
         """Create a complete diagnostic bundle ZIP archive and return its path."""
+        rep = report
+        if anonymize:
+            from hwscan.core.anonymizer import anonymize_report
+            rep = anonymize_report(report)
+
         if not output_zip:
             ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-            hname = report.system.hostname or "Host"
+            hname = re.sub(r'[^a-zA-Z0-9_\-\.]', '_', rep.system.hostname or "Host")
             output_zip = f"HardwareGauntlet_Bundle_{hname}_{ts}.zip"
 
         output_zip = os.path.abspath(output_zip)
@@ -126,11 +138,11 @@ class DiagnosticBundleReporter:
         if parent_dir and not os.path.exists(parent_dir):
             os.makedirs(parent_dir, exist_ok=True)
 
-        json_str = self.json_reporter.to_json(report)
-        html_str = self.html_reporter.to_html(report)
-        csv_str = self.csv_reporter.to_csv(report)
-        summary_txt = self.generate_summary_text(report)
-        env_meta = json.dumps(self.generate_environment_metadata(), indent=2)
+        json_str = self.json_reporter.to_json(rep)
+        html_str = self.html_reporter.to_html(rep, anonymize=anonymize)
+        csv_str = self.csv_reporter.to_csv(rep)
+        summary_txt = self.generate_summary_text(rep)
+        env_meta = json.dumps(self.generate_environment_metadata(anonymize=anonymize), indent=2)
 
         with zipfile.ZipFile(output_zip, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("hardware_report.json", json_str)

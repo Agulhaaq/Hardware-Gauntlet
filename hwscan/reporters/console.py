@@ -1,7 +1,6 @@
 """Console Reporter for Hardware Gauntlet with Rich UI and ASCII fallback."""
 
 import sys
-from typing import Optional
 from hwscan.core.models import HardwareReport
 from hwscan.core.utils import format_bytes, format_hz
 
@@ -38,7 +37,10 @@ class ConsoleReporter:
         else:
             self.console = None
 
-    def render(self, report: HardwareReport, full: bool = False) -> None:
+    def render(self, report: HardwareReport, full: bool = False, anonymize: bool = False) -> None:
+        if anonymize:
+            from hwscan.core.anonymizer import anonymize_report
+            report = anonymize_report(report)
         try:
             if RICH_AVAILABLE and self.console:
                 self._render_rich(report, full)
@@ -58,7 +60,8 @@ class ConsoleReporter:
         header_text.append("- Universal System Diagnostic Suite\n", style="white")
         header_text.append(f"Host: {report.system.hostname} | OS: {report.system.os_name} ({report.system.os_arch}) | Uptime: {report.system.uptime_formatted}\n", style="dim")
         header_text.append("Health Score: ", style="bold white")
-        header_text.append(f"{report.health_score} / 100", style=f"bold {score_color}")
+        status_lbl = getattr(report, "health_status", "")
+        header_text.append(f"{report.health_score} / 100" + (f" ({status_lbl})" if status_lbl else ""), style=f"bold {score_color}")
         header_text.append(f" (Scan completed in {report.scan_duration_seconds}s)", style="dim italic")
 
         c.print(Panel(header_text, border_style="white", box=box.ROUNDED))
@@ -81,7 +84,11 @@ class ConsoleReporter:
         cpu_table.add_column("Resource", style="bold white", width=22)
         cpu_table.add_column("Details", style="white")
 
-        clock_str = f"{format_hz(report.cpu.max_clock_mhz)} (Base: {format_hz(report.cpu.base_clock_mhz)})" if report.cpu.max_clock_mhz else "N/A"
+        clock_str = (
+            f"{format_hz(report.cpu.max_clock_mhz)} (Base: {format_hz(report.cpu.base_clock_mhz)})"
+            if (report.cpu.max_clock_mhz or report.cpu.base_clock_mhz)
+            else "N/A"
+        )
         cpu_table.add_row("Processor (CPU)", report.cpu.model)
         cpu_table.add_row("Cores & Threads", f"{report.cpu.physical_cores} Physical Cores / {report.cpu.logical_cores} Threads")
         cpu_table.add_row("Clock Speed", clock_str)
@@ -95,7 +102,8 @@ class ConsoleReporter:
         if report.memory.modules:
             dimm_strs = []
             for m in report.memory.modules:
-                dimm_strs.append(f"[{m.bank_label}]: {m.capacity_formatted} {m.memory_type} @ {m.speed_mhz}MHz ({m.manufacturer} {m.part_number})")
+                speed_part = f" @ {m.speed_mhz}MHz" if m.speed_mhz and m.speed_mhz > 0 else ""
+                dimm_strs.append(f"[{m.bank_label}]: {m.capacity_formatted} {m.memory_type}{speed_part} ({m.manufacturer} {m.part_number})")
             cpu_table.add_row("Memory Sticks", "\n".join(dimm_strs))
 
         c.print(cpu_table)
@@ -192,13 +200,15 @@ class ConsoleReporter:
         print("=" * 70)
         print(f" HARDWARE GAUNTLET - Universal Hardware Diagnostic Suite")
         print(f" Host: {report.system.hostname} | OS: {report.system.os_name} ({report.system.os_arch})")
-        print(f" Health Score: {report.health_score}/100 | Uptime: {report.system.uptime_formatted}")
+        status_lbl = getattr(report, "health_status", "")
+        print(f" Health Score: {report.health_score}/100" + (f" ({status_lbl})" if status_lbl else "") + f" | Uptime: {report.system.uptime_formatted}")
         print("=" * 70)
         print(f"\n[CPU] {report.cpu.model}")
         print(f"      Cores: {report.cpu.physical_cores} Physical / {report.cpu.logical_cores} Threads | Usage: {report.cpu.current_usage_percent}%")
         print(f"\n[RAM] Total: {format_bytes(report.memory.total_bytes)} | Used: {format_bytes(report.memory.used_bytes)} ({report.memory.percent}%)")
         for m in report.memory.modules:
-            print(f"      - {m.bank_label}: {m.capacity_formatted} {m.memory_type} @ {m.speed_mhz}MHz ({m.manufacturer})")
+            speed_part = f" @ {m.speed_mhz}MHz" if m.speed_mhz and m.speed_mhz > 0 else ""
+            print(f"      - {m.bank_label}: {m.capacity_formatted} {m.memory_type}{speed_part} ({m.manufacturer})")
         print(f"\n[GPU]")
         for dev in report.gpu.devices:
             print(f"      - {dev.name} ({dev.vendor}) | VRAM: {dev.vram_formatted} | Driver: {dev.driver_version}")

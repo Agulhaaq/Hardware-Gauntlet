@@ -7,7 +7,6 @@ and active power plans to maximize system responsiveness and eliminate boot/gami
 from __future__ import annotations
 
 import os
-import platform
 import subprocess
 import sys
 from typing import Any, Callable, Dict, List, Optional
@@ -193,8 +192,7 @@ def audit_power_and_latency_profiles(log_fn: Optional[Callable[[str], None]] = N
 
     if sys.platform == "win32":
         try:
-            cmd = "powercfg /getactivescheme"
-            res = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=3)
+            res = subprocess.run(["powercfg", "/getactivescheme"], shell=False, capture_output=True, text=True, timeout=3)
             out = res.stdout.strip()
             if "High performance" in out:
                 active_scheme = "High Performance"

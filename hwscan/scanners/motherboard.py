@@ -1,10 +1,9 @@
 """Motherboard and BIOS Scanner for Hardware Gauntlet."""
 
 import os
-import sys
 import platform
 import json
-from typing import Dict
+from typing import Any, Dict
 
 from hwscan.scanners.base import BaseScanner
 from hwscan.core.models import MotherboardInfo
@@ -61,10 +60,11 @@ class MotherboardScanner(BaseScanner):
         # Fast path: Direct Windows Registry (instantaneous ~0.0005s)
         try:
             import winreg
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\BIOS") as k:
+            winreg_api: Any = winreg
+            with winreg_api.OpenKey(winreg_api.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\BIOS") as k:
                 def get_val(name):
                     try:
-                        v, _ = winreg.QueryValueEx(k, name)
+                        v, _ = winreg_api.QueryValueEx(k, name)
                         return str(v).strip()
                     except OSError:
                         return ""

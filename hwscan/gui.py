@@ -12,18 +12,20 @@ Engineered with:
 import os
 import sys
 import platform
-import json
 import time
 import math
+import shutil
 import subprocess
 import webbrowser
 import threading
 import inspect
 import psutil
-from typing import Optional, Dict, Any, Callable, List, Tuple
+from typing import Optional, Dict, Any, Callable, Tuple, List, Sequence, Union
 
 from PIL import Image, ImageDraw, ImageTk
 
+from hwscan import __version__
+from hwscan.core.i18n import _t
 from hwscan.core.system_info import HardwareScannerEngine
 from hwscan.reporters.html_reporter import HTMLReporter
 from hwscan.reporters.json_reporter import JSONReporter
@@ -61,8 +63,7 @@ from hwscan.core.physical_maintenance import (
     generate_physical_maintenance_guide,
     get_fan_and_heatsink_cleaning_protocol,
     get_thermal_repasting_advisor,
-    get_peripherals_and_ports_hygiene_guide,
-    run_physical_maintenance_suite
+    get_peripherals_and_ports_hygiene_guide
 )
 from hwscan.core.startup_service_tuner import (
     audit_startup_applications,
@@ -70,7 +71,6 @@ from hwscan.core.startup_service_tuner import (
     audit_power_and_latency_profiles,
     run_startup_optimization_suite
 )
-from hwscan import __version__
 
 from hwscan.assets_data import LOGO_WHITE_B64, LOGO_BLACK_B64
 
@@ -78,7 +78,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
 
-THEMES = {
+THEMES: Dict[str, Dict[str, Any]] = {
     "dark": {
         "name": "dark",
         "bg": "#08080a",
@@ -215,6 +215,12 @@ POWERSHELL_CLEANUP_COMMANDS: Dict[str, str] = {
 
 def execute_powershell_cleanup(script: str, timeout: int = 60) -> Tuple[int, str, str]:
     """Execute a powershell cleanup command silently without console flashing and return (returncode, stdout, stderr)."""
+    try:
+        from hwscan.core.governance import is_kill_switch_active
+        if is_kill_switch_active():
+            return 1, "", "Blocked: Master Kill Switch is active."
+    except Exception as ex:
+        return 1, "", f"Blocked: Governance check failed ({ex})."
     if sys.platform != "win32":
         return 0, "PowerShell cleanup requires Windows environment.", ""
     try:
@@ -269,7 +275,7 @@ class PillButton(tk.Canvas):
     """Ultra-smooth anti-aliased capsule pill button using supersampled PIL textures."""
 
     def __init__(self, parent, text="BUTTON", command=None, width=120, height=32, is_primary=True, font=("Segoe UI", 8, "bold"), **kwargs):
-        super().__init__(parent, width=width, height=height, highlightthickness=0, cursor="hand2", **kwargs)
+        super().__init__(parent, width=width, height=height, highlightthickness=0, cursor="hand2", takefocus=1, **kwargs)
         self.text = text
         self.command = command
         self.w = width
@@ -284,6 +290,7 @@ class PillButton(tk.Canvas):
         self.hover_color = "#e4e4e7" if is_primary else "#262630"
         self.border_color = "#ffffff" if is_primary else "#2a2a34"
         self._is_hovered = False
+        self._is_focused = False
 
         self._img_norm: Optional[ImageTk.PhotoImage] = None
         self._img_hover: Optional[ImageTk.PhotoImage] = None
@@ -295,6 +302,10 @@ class PillButton(tk.Canvas):
         self.bind("<Enter>", self._on_enter)
         self.bind("<Leave>", self._on_leave)
         self.bind("<Button-1>", self._on_click)
+        self.bind("<FocusIn>", self._on_focus_in)
+        self.bind("<FocusOut>", self._on_focus_out)
+        self.bind("<Return>", self._on_key_activate)
+        self.bind("<space>", self._on_key_activate)
         self._bake_images()
         self.draw()
 
@@ -345,6 +356,19 @@ class PillButton(tk.Canvas):
         self._is_hovered = False
         self.draw()
 
+    def _on_focus_in(self, e):
+        if self.state == tk.NORMAL:
+            self._is_focused = True
+            self.draw()
+
+    def _on_focus_out(self, e):
+        self._is_focused = False
+        self.draw()
+
+    def _on_key_activate(self, e):
+        if self.state == tk.NORMAL and self.command:
+            self.command()
+
     def _on_click(self, e):
         if self.state == tk.NORMAL and self.command:
             self.command()
@@ -354,7 +378,7 @@ class PillButton(tk.Canvas):
         if self.state == tk.DISABLED:
             img = self._img_disabled
             t_col = "#71717a"
-        elif self._is_hovered:
+        elif self._is_hovered or self._is_focused:
             img = self._img_hover
             t_col = self.text_color
         else:
@@ -366,13 +390,16 @@ class PillButton(tk.Canvas):
         cy = int(round(self.h / 2.0))
         self._text_id = self.create_text(cx, cy, text=self.text, fill=t_col, font=self.btn_font)
 
+        if self._is_focused and self.state == tk.NORMAL:
+            self.create_rectangle(1, 1, self.w - 2, self.h - 2, outline="#38bdf8", width=1.5)
+
 
 class RadialDialWidget(tk.Canvas):
     """Retina-grade supersampled (Lanczos) circular radial tick dial matching 26°C thermostat."""
 
     def __init__(self, parent, size: int = 176, title: str = "GAUGE", value_str: str = "--", unit: str = "", sub_str: str = "READY", percent: float = 0.0, **kwargs):
         super().__init__(parent, width=size, height=size, highlightthickness=0, **kwargs)
-        self.size = size
+        self.dial_size = size
         self.title_text = title
         self.value_str = value_str
         self.unit = unit
@@ -404,7 +431,7 @@ class RadialDialWidget(tk.Canvas):
         self._last_rendered_pct = -1.0
         self.draw()
 
-    def update_value(self, value_str: str, percent: float = 0.0, sub_str: str = "", unit: str = None):
+    def update_value(self, value_str: str, percent: float = 0.0, sub_str: str = "", unit: Optional[str] = None):
         self.value_str = value_str
         self.percent = max(0.0, min(100.0, percent))
         if sub_str:
@@ -416,8 +443,8 @@ class RadialDialWidget(tk.Canvas):
     def draw(self):
         # 1. Re-render smooth ticks image with Pillow 2x supersampling if percentage changed
         scale = 2
-        w_s = self.size * scale
-        h_s = self.size * scale
+        w_s = self.dial_size * scale
+        h_s = self.dial_size * scale
 
         # Only recompute dial bitmap if percentage changed or theme invalidated
         pct_key = round(self.percent, 1)
@@ -457,13 +484,13 @@ class RadialDialWidget(tk.Canvas):
                 draw.line([(x1, y1), (x2, y2)], fill=col, width=line_w)
 
             # High-grade Lanczos downscale for silky smooth anti-aliased lines
-            smooth_img = img.resize((self.size, self.size), Image.Resampling.LANCZOS)
+            smooth_img = img.resize((self.dial_size, self.dial_size), Image.Resampling.LANCZOS)
             self._current_photo = ImageTk.PhotoImage(smooth_img)
 
         # 2. Update Canvas image and text objects
         self.delete("all")
-        cx = int(round(self.size / 2.0))
-        cy = int(round(self.size / 2.0))
+        cx = int(round(self.dial_size / 2.0))
+        cy = int(round(self.dial_size / 2.0))
 
         if self._current_photo:
             self.create_image(0, 0, anchor="nw", image=self._current_photo)
@@ -472,17 +499,18 @@ class RadialDialWidget(tk.Canvas):
         val_font_size = 20 if len(display_val) <= 4 else 15
         self.create_text(cx, cy - 8, text=display_val, fill=self.text_color, font=("Segoe UI", val_font_size, "bold"))
         self.create_text(cx, cy + 16, text=self.sub_str.upper(), fill=self.dim_color, font=("Segoe UI", 8, "bold"))
-        self.create_text(cx, self.size - 20, text=self.title_text.upper(), fill=self.dim_color, font=("Segoe UI", 8, "bold"))
+        self.create_text(cx, self.dial_size - 20, text=self.title_text.upper(), fill=self.dim_color, font=("Segoe UI", 8, "bold"))
 
 
 class PillToggle(tk.Canvas):
     """Ultra-smooth anti-aliased capsule pill toggle with sliding animation."""
 
     def __init__(self, parent, initial: bool = True, on_toggle: Optional[Callable[[bool], None]] = None, **kwargs):
-        super().__init__(parent, width=46, height=24, highlightthickness=0, cursor="hand2", **kwargs)
+        super().__init__(parent, width=46, height=24, highlightthickness=0, cursor="hand2", takefocus=1, **kwargs)
         self.is_on = initial
         self.on_toggle = on_toggle
         self.bg_parent = "#15151a"
+        self._is_focused = False
 
         self.pill_bg_off = "#202026"
         self.pill_border_off = "#343440"
@@ -500,8 +528,23 @@ class PillToggle(tk.Canvas):
         self._knob_off_img = None
 
         self.bind("<Button-1>", self._on_click)
+        self.bind("<FocusIn>", self._on_focus_in)
+        self.bind("<FocusOut>", self._on_focus_out)
+        self.bind("<Return>", self._on_key_toggle)
+        self.bind("<space>", self._on_key_toggle)
         self._bake_textures()
         self.draw()
+
+    def _on_focus_in(self, event):
+        self._is_focused = True
+        self.draw()
+
+    def _on_focus_out(self, event):
+        self._is_focused = False
+        self.draw()
+
+    def _on_key_toggle(self, event):
+        self._on_click(event)
 
     def set_theme(self, bg_parent: str, pill_bg_off: str, pill_border_off: str, pill_bg_on: str, knob_on: str, knob_off: str):
         self.bg_parent = bg_parent
@@ -577,6 +620,9 @@ class PillToggle(tk.Canvas):
         if knob_img:
             self.create_image(int(round(self._current_knob_x)), 3, anchor="nw", image=knob_img)
 
+        if self._is_focused:
+            self.create_rectangle(1, 1, 44, 22, outline="#38bdf8", width=1.5)
+
 
 class TelemetryWaveCanvas(tk.Canvas):
     """Silky-smooth, tear-free 30fps in-place coords animated telemetry wave."""
@@ -637,7 +683,7 @@ class BentoSparklineCanvas(tk.Canvas):
         self.w = width
         self.h = height
         self.bar_count = bar_count
-        self.values = [0.30, 0.36, 0.32, 0.44, 0.40, 0.50, 0.46, 0.56, 0.52, 0.62, 0.58, 0.52, 0.60, 0.68, 0.64, 0.72, 0.66, 0.75, 0.70, 0.78]
+        self.values = [0.0] * self.bar_count
         self.bg_color = "#15151a"
         self.bar_color = "#27272e"
         self.bar_mid = "#71717a"
@@ -670,7 +716,11 @@ class BentoSparklineCanvas(tk.Canvas):
     def draw(self):
         self.delete("all")
         n = len(self.values)
-        if n == 0:
+        if n == 0 or all(v == 0.0 for v in self.values):
+            # Draw neutral baseline and empty state text
+            y_mid = self.h // 2
+            self.create_line(8, y_mid, max(10, self.w - 8), y_mid, fill=self.bar_color, dash=(4, 4), width=1)
+            self.create_text(self.w // 2, y_mid, text="No telemetry yet — run scan to profile", fill=self.bar_mid, font=("Segoe UI", 8))
             return
 
         spacing = 4
@@ -849,8 +899,44 @@ class BubbleCapsuleStrip(tk.Canvas):
             self.create_image(int(round(self._current_knob_x)), int(round(self.track_y + 3)), anchor="nw", image=knob_img)
 
 
+def resolve_os_tool_command(tool_cmd: Union[str, Sequence[str], Sequence[Sequence[str]]]) -> List[str]:
+    """Resolve an OS diagnostic tool command or candidate fallback list using safe direct arguments."""
+    import shlex
+    if isinstance(tool_cmd, str):
+        return shlex.split(tool_cmd, posix=(sys.platform != "win32"))
+    items = list(tool_cmd)
+    if not items:
+        return []
+    if isinstance(items[0], (list, tuple)):
+        candidates = [list(c) for c in items if c]
+        for cand in candidates:
+            if shutil.which(cand[0]):
+                return cand
+        return candidates[0] if candidates else []
+    return [str(x) for x in items]
+
+
+def _hide_standalone_console_if_double_clicked() -> None:
+    """Hide the auto-created console window on Windows when launched directly from Explorer."""
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        user32 = ctypes.windll.user32
+        pids = (ctypes.c_uint * 2)()
+        count = kernel32.GetConsoleProcessList(pids, 2)
+        # count == 1 means this executable spawned its own dedicated console window (Explorer double-click)
+        if count == 1:
+            hwnd = kernel32.GetConsoleWindow()
+            if hwnd:
+                user32.ShowWindow(hwnd, 0)  # SW_HIDE
+    except Exception:
+        pass
+
+
 def enable_high_dpi_awareness() -> None:
-    """Enable Per-Monitor v2 DPI awareness on Windows systems for razor-sharp rendering."""
+    """Enable Per-Monitor v2 or System DPI awareness on Windows systems for razor-sharp rendering."""
     if sys.platform == "win32":
         try:
             import ctypes
@@ -858,14 +944,18 @@ def enable_high_dpi_awareness() -> None:
             ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
         except Exception:
             try:
-                # Windows 8.1 / 10
+                # Per-Monitor V1 (Windows 8.1 / 10)
                 ctypes.windll.shcore.SetProcessDpiAwareness(2)
             except Exception:
                 try:
-                    # Windows Vista / 7
-                    ctypes.windll.user32.SetProcessDPIAware()
+                    # System DPI Aware (Windows 8.1)
+                    ctypes.windll.shcore.SetProcessDpiAwareness(1)
                 except Exception:
-                    pass
+                    try:
+                        # Windows Vista / 7
+                        ctypes.windll.user32.SetProcessDPIAware()
+                    except Exception:
+                        pass
 
 
 class HardwareGauntletGUI:
@@ -879,8 +969,24 @@ class HardwareGauntletGUI:
         self.csv_reporter = CSVReporter()
         self.bundle_reporter = DiagnosticBundleReporter()
         self.current_report = None
-        self.current_theme = get_setting("theme", "dark")
+        theme_val = get_setting("theme", "dark")
+        self.current_theme = theme_val if theme_val in THEMES else "dark"
+        self.anonymize_export = bool(get_setting("anonymize_export", False))
         self._is_scanning = False
+
+    def is_cleanup_blocked(self, action_name: str = "Cleanup") -> Tuple[bool, str]:
+        """Return (True, reason) when Master Kill Switch or governance error blocks cleanup."""
+        try:
+            from hwscan.core.governance import is_kill_switch_active
+            if is_kill_switch_active():
+                return (
+                    True,
+                    f"{action_name} is blocked because the Master Kill Switch is ACTIVE.\n\n"
+                    "Click 'RESUME ALL' (or run --resume-controls) before executing cleanup actions.",
+                )
+        except Exception as ex:
+            return True, f"{action_name} is blocked due to governance check error: {ex}"
+        return False, ""
 
     def run(self, prefer_engine: str = "auto") -> None:
         """Launch the native desktop application window with single-instance lock."""
@@ -934,7 +1040,7 @@ class HardwareGauntletGUI:
             except Exception:
                 pass
 
-        themed_widgets = {
+        themed_widgets: Dict[str, List[Any]] = {
             "root_bg": [root],
             "surface": [],
             "cards": [],
@@ -985,7 +1091,7 @@ class HardwareGauntletGUI:
         themed_widgets["surface"].append(lbl_main_title)
         themed_widgets["text_primary"].append(lbl_main_title)
 
-        lbl_tag = tk.Label(title_row, text="v1.0.0 • Pure Local", font=("Segoe UI", 8, "bold"), padx=6, pady=1)
+        lbl_tag = tk.Label(title_row, text=_t("app.tag", default=f"v{__version__} • Pure Local", version=__version__), font=("Segoe UI", 8, "bold"), padx=6, pady=1)
         lbl_tag.pack(side=tk.LEFT, padx=(10, 0))
         themed_widgets["card_alts"].append(lbl_tag)
         themed_widgets["text_dim"].append(lbl_tag)
@@ -1012,58 +1118,72 @@ class HardwareGauntletGUI:
             lbl_subtitle.config(text="Auditing processor architecture, DIMM memory modules, GPU, storage arrays, and UEFI security...")
             threading.Thread(target=run_background_scan, daemon=True).start()
 
+        def toggle_anonymize():
+            self.anonymize_export = not self.anonymize_export
+            set_setting("anonymize_export", self.anonymize_export)
+            anon_text = "🔒 ANON: ON" if self.anonymize_export else "🔓 ANON: OFF"
+            btn_anon.set_text(anon_text)
+
         def do_export_html():
             if not self.current_report:
                 messagebox.showinfo("Scan Required", "Please run a hardware scan first before exporting an HTML report.")
                 return
+            default_name = f"hardware-report-{'anonymized' if self.anonymize_export else self.current_report.system.hostname}.html"
             f = filedialog.asksaveasfilename(
                 defaultextension=".html",
                 filetypes=[("HTML Diagnostic Report", "*.html")],
-                initialfile=f"hardware-report-{self.current_report.system.hostname}.html"
+                initialfile=default_name
             )
             if f:
-                self.html_reporter.write_file(self.current_report, f)
-                if messagebox.askyesno("Report Saved", f"Offline HTML report saved successfully to:\n{f}\n\nWould you like to open it now?"):
+                self.html_reporter.write_file(self.current_report, f, anonymize=self.anonymize_export)
+                status_msg = " (Sanitized & Anonymized)" if self.anonymize_export else ""
+                if messagebox.askyesno("Report Saved", f"Offline HTML report{status_msg} saved successfully to:\n{f}\n\nWould you like to open it now?"):
                     webbrowser.open(f)
 
         def do_export_json():
             if not self.current_report:
                 messagebox.showinfo("Scan Required", "Please run a hardware scan first before exporting JSON data.")
                 return
+            default_name = f"hardware-report-{'anonymized' if self.anonymize_export else self.current_report.system.hostname}.json"
             f = filedialog.asksaveasfilename(
                 defaultextension=".json",
                 filetypes=[("JSON Hardware Data", "*.json")],
-                initialfile=f"hardware-report-{self.current_report.system.hostname}.json"
+                initialfile=default_name
             )
             if f:
-                self.json_reporter.write_file(self.current_report, f)
-                messagebox.showinfo("JSON Saved", f"Machine-readable JSON report saved to:\n{f}")
+                self.json_reporter.write_file(self.current_report, f, anonymize=self.anonymize_export)
+                status_msg = " (Sanitized & Anonymized)" if self.anonymize_export else ""
+                messagebox.showinfo("JSON Saved", f"Machine-readable JSON report{status_msg} saved to:\n{f}")
 
         def do_export_csv():
             if not self.current_report:
                 messagebox.showinfo("Scan Required", "Please run a hardware scan first before exporting CSV data.")
                 return
+            default_name = f"hardware-report-{'anonymized' if self.anonymize_export else self.current_report.system.hostname}.csv"
             f = filedialog.asksaveasfilename(
                 defaultextension=".csv",
                 filetypes=[("CSV Diagnostic Report", "*.csv")],
-                initialfile=f"hardware-report-{self.current_report.system.hostname}.csv"
+                initialfile=default_name
             )
             if f:
-                self.csv_reporter.write_file(self.current_report, f)
-                messagebox.showinfo("CSV Saved", f"Tabular CSV report saved to:\n{f}")
+                self.csv_reporter.write_file(self.current_report, f, anonymize=self.anonymize_export)
+                status_msg = " (Sanitized & Anonymized)" if self.anonymize_export else ""
+                messagebox.showinfo("CSV Saved", f"Tabular CSV report{status_msg} saved to:\n{f}")
 
         def do_export_bundle():
             if not self.current_report:
                 messagebox.showinfo("Scan Required", "Please run a hardware scan first before exporting a diagnostic bundle.")
                 return
+            default_name = f"hardware-bundle-{'anonymized' if self.anonymize_export else self.current_report.system.hostname}.zip"
             f = filedialog.asksaveasfilename(
                 defaultextension=".zip",
                 filetypes=[("Diagnostic Bundle ZIP", "*.zip")],
-                initialfile=f"hardware-bundle-{self.current_report.system.hostname}.zip"
+                initialfile=default_name
             )
             if f:
-                out_zip = self.bundle_reporter.create_bundle(self.current_report, f)
-                messagebox.showinfo("Bundle Exported", f"Diagnostic bundle generated successfully to:\n{out_zip}\n\nContains JSON, HTML, CSV, TXT summary, and environment metadata.")
+                out_zip = self.bundle_reporter.create_bundle(self.current_report, f, anonymize=self.anonymize_export)
+                status_msg = " (Sanitized & Anonymized)" if self.anonymize_export else ""
+                messagebox.showinfo("Bundle Exported", f"Diagnostic bundle{status_msg} generated successfully to:\n{out_zip}\n\nContains JSON, HTML, CSV, TXT summary, and environment metadata.")
 
         def toggle_theme():
             self.current_theme = "light" if self.current_theme == "dark" else "dark"
@@ -1072,7 +1192,10 @@ class HardwareGauntletGUI:
 
         def launch_os_tool(tool_cmd):
             try:
-                subprocess.Popen(tool_cmd, shell=True)
+                args = resolve_os_tool_command(tool_cmd)
+                if not args:
+                    raise ValueError("No valid executable command specified.")
+                subprocess.Popen(args, shell=False)
             except Exception as err:
                 messagebox.showerror("Tool Error", f"Unable to launch {tool_cmd}:\n{err}")
 
@@ -1084,6 +1207,66 @@ class HardwareGauntletGUI:
         btn_theme = PillButton(btn_frame, text="☀️ LIGHT", command=toggle_theme, width=102, height=32, is_primary=False)
         btn_theme.pack(side=tk.LEFT, padx=3)
         themed_widgets["pill_buttons"].append(btn_theme)
+
+        anon_init_text = "🔒 ANON: ON" if self.anonymize_export else "🔓 ANON: OFF"
+        btn_anon = PillButton(btn_frame, text=anon_init_text, command=toggle_anonymize, width=102, height=32, is_primary=False)
+        btn_anon.pack(side=tk.LEFT, padx=3)
+        themed_widgets["pill_buttons"].append(btn_anon)
+
+        from hwscan.core.governance import (
+            get_controls_file_path,
+            initialize_controls_file_if_missing,
+            is_feature_allowed,
+            is_kill_switch_active,
+            resume_from_kill_switch,
+            save_control_setting,
+            trigger_kill_switch,
+        )
+
+        gov_ui_refs: Dict[str, Any] = {}
+
+        def _sync_kill_switch_ui(active: bool) -> None:
+            btn_text = "⚡ RESUME ALL" if active else "🛑 KILL SWITCH"
+            btn_kill.set_text(btn_text)
+            card_btn = gov_ui_refs.get("card_btn")
+            if card_btn is not None:
+                card_btn.set_text(btn_text)
+            gov_lbl = gov_ui_refs.get("status_lbl")
+            if gov_lbl is not None:
+                gov_lbl.config(
+                    text=f"Configuration: {get_controls_file_path()} | Master Kill: {'ACTIVE' if active else 'INACTIVE'}"
+                )
+
+        def toggle_gui_kill_switch():
+            if is_kill_switch_active():
+                success, msg = resume_from_kill_switch(source="manual_gui")
+                active_now = is_kill_switch_active()
+                _sync_kill_switch_ui(active_now)
+                if not success:
+                    lbl_subtitle.config(text=f"Failed to resume controls: {msg}")
+                    messagebox.showerror("Governance Save Error", f"Could not persist kill-switch resume:\n\n{msg}")
+                    return
+                lbl_subtitle.config(text="Master kill switch CLEARED. Normal policies restored.")
+            else:
+                success, msg = trigger_kill_switch(source="manual_gui")
+                active_now = is_kill_switch_active()
+                _sync_kill_switch_ui(active_now)
+                if not success:
+                    lbl_subtitle.config(text=f"Kill switch halted local tasks, but save failed: {msg}")
+                    messagebox.showerror("Governance Save Error", f"In-memory tasks halted, but could not persist kill switch:\n\n{msg}")
+                    return
+                lbl_subtitle.config(text="🛑 MASTER KILL SWITCH ACTIVATED. All background workers & tasks halted.")
+
+        btn_kill = PillButton(
+            btn_frame,
+            text="⚡ RESUME ALL" if is_kill_switch_active() else "🛑 KILL SWITCH",
+            command=toggle_gui_kill_switch,
+            width=116,
+            height=32,
+            is_primary=False
+        )
+        btn_kill.pack(side=tk.LEFT, padx=3)
+        themed_widgets["pill_buttons"].append(btn_kill)
 
         btn_html = PillButton(btn_frame, text="📄 HTML", command=do_export_html, width=82, height=32, is_primary=False)
         btn_html.pack(side=tk.LEFT, padx=3)
@@ -1124,8 +1307,8 @@ class HardwareGauntletGUI:
         ]
 
         tab_names = ["overview", "stress", "cpu", "memory", "gpu", "storage", "security", "utilities"]
-        tab_pages = []
-        tab_pills = []
+        tab_pages: List[tk.Frame] = []
+        tab_pills: List[PillButton] = []
         active_tab_idx = [0]
 
         def switch_tab(target_idx: int):
@@ -1210,7 +1393,7 @@ class HardwareGauntletGUI:
         themed_widgets["cards"].append(lbl_hero_tag)
         themed_widgets["text_primary"].append(lbl_hero_tag)
 
-        lbl_hero_badge = tk.Label(hero_top_bar, text="STABLE", font=("Segoe UI", 8, "bold"), fg="#10b981", bg="#15151a")
+        lbl_hero_badge = tk.Label(hero_top_bar, text="STANDBY", font=("Segoe UI", 8, "bold"), fg="#94a3b8", bg="#15151a")
         lbl_hero_badge.pack(side=tk.RIGHT)
         themed_widgets["cards"].append(lbl_hero_badge)
 
@@ -1231,7 +1414,7 @@ class HardwareGauntletGUI:
         hero_val_row.pack(anchor="w", pady=(0, 2))
         themed_widgets["cards"].append(hero_val_row)
 
-        lbl_hero_temp = tk.Label(hero_val_row, text="58", font=("Segoe UI", 30, "bold"))
+        lbl_hero_temp = tk.Label(hero_val_row, text="--", font=("Segoe UI", 30, "bold"))
         lbl_hero_temp.pack(side=tk.LEFT)
         themed_widgets["cards"].append(lbl_hero_temp)
         themed_widgets["text_primary"].append(lbl_hero_temp)
@@ -1241,7 +1424,7 @@ class HardwareGauntletGUI:
         themed_widgets["cards"].append(lbl_hero_unit)
         themed_widgets["text_dim"].append(lbl_hero_unit)
 
-        lbl_hero_clock = tk.Label(hero_text_col, text="CPU Package Temp • 4.80 GHz Boost", font=("Segoe UI", 8))
+        lbl_hero_clock = tk.Label(hero_text_col, text="CPU Package Temp • Run Scan to Profile", font=("Segoe UI", 8))
         lbl_hero_clock.pack(anchor="w", pady=(0, 4))
         themed_widgets["cards"].append(lbl_hero_clock)
         themed_widgets["text_dim"].append(lbl_hero_clock)
@@ -1273,12 +1456,12 @@ class HardwareGauntletGUI:
         hero_footer.pack(fill=tk.X, side=tk.BOTTOM, pady=(6, 0))
         themed_widgets["cards"].append(hero_footer)
 
-        lbl_hero_tjmax = tk.Label(hero_footer, text="TjMax Delta: 42°C Headroom", font=("Segoe UI", 8, "bold"))
+        lbl_hero_tjmax = tk.Label(hero_footer, text="TjMax Delta: -- Headroom", font=("Segoe UI", 8, "bold"))
         lbl_hero_tjmax.pack(side=tk.LEFT)
         themed_widgets["cards"].append(lbl_hero_tjmax)
         themed_widgets["text_dim"].append(lbl_hero_tjmax)
 
-        lbl_hero_fan = tk.Label(hero_footer, text="Fan: 1,350 RPM", font=("Segoe UI", 8))
+        lbl_hero_fan = tk.Label(hero_footer, text="Fan: --", font=("Segoe UI", 8))
         lbl_hero_fan.pack(side=tk.RIGHT)
         themed_widgets["cards"].append(lbl_hero_fan)
         themed_widgets["text_dim"].append(lbl_hero_fan)
@@ -1306,7 +1489,7 @@ class HardwareGauntletGUI:
         themed_widgets["cards"].append(lbl_tmem_hdr)
         themed_widgets["text_dim"].append(lbl_tmem_hdr)
 
-        lbl_tmem_val = tk.Label(tile_mem, text="8.2 / 32 GB", font=("Segoe UI", 13, "bold"))
+        lbl_tmem_val = tk.Label(tile_mem, text="-- / -- GB", font=("Segoe UI", 13, "bold"))
         lbl_tmem_val.pack(anchor="w", pady=(4, 2))
         themed_widgets["cards"].append(lbl_tmem_val)
         themed_widgets["text_primary"].append(lbl_tmem_val)
@@ -1317,10 +1500,14 @@ class HardwareGauntletGUI:
         themed_widgets["card_alts"].append(mem_bar_bg)
         themed_widgets["borders"].append(mem_bar_bg)
 
-        mem_bar_fill = tk.Frame(mem_bar_bg, height=5, width=65)
-        mem_bar_fill.place(x=0, y=0, relheight=1.0, relwidth=0.26)
+        mem_bar_fill = tk.Frame(mem_bar_bg, height=5, width=0)
+        mem_bar_fill.place(x=0, y=0, relheight=1.0, relwidth=0.0)
 
         def do_trim_ram():
+            blocked, block_reason = self.is_cleanup_blocked("RAM Working Set Trim")
+            if blocked:
+                messagebox.showwarning("Cleanup Blocked", block_reason)
+                return
             btn_tmem_trim.set_state(tk.DISABLED)
             btn_tmem_trim.set_text("TRIMMING...")
             def worker():
@@ -1330,6 +1517,11 @@ class HardwareGauntletGUI:
                     lbl_tmem_val.config(text=f"{vm.used / (1024**3):.1f} / {vm.total / (1024**3):.1f} GB")
                     mem_bar_fill.place(x=0, y=0, relheight=1.0, relwidth=max(0.05, min(1.0, vm.percent / 100.0)))
                     btn_tmem_trim.set_state(tk.NORMAL)
+                    if res.get("blocked"):
+                        btn_tmem_trim.set_text("BLOCKED")
+                        messagebox.showwarning("Cleanup Blocked", res.get("reason", "Master Kill Switch is active."))
+                        root.after(2000, lambda: btn_tmem_trim.set_text("TRIM RAM"))
+                        return
                     btn_tmem_trim.set_text("TRIMMED")
                     freed_amount = res.get("reclaimed_str") or res.get("freed_str") or "Working set trimmed"
                     messagebox.showinfo("RAM Trim Complete", f"Working set memory trimmed successfully!\n\nFreed: {freed_amount}\nActive Memory: {vm.percent}%")
@@ -1351,7 +1543,25 @@ class HardwareGauntletGUI:
             threading.Thread(target=worker, daemon=True).start()
 
         def do_purge_deep():
-            if not messagebox.askyesno("Deep Storage Hygiene", "Execute deep component store, driver cleanup, and developer cache purge?\n\nThis will safely reclaim gigabytes of disk space."):
+            blocked, block_reason = self.is_cleanup_blocked("Deep Storage Purge")
+            if blocked:
+                messagebox.showwarning("Cleanup Blocked", block_reason)
+                return
+            confirm_msg = (
+                "Execute Deep Storage Hygiene & OS Maintenance?\n\n"
+                "Target Scope:\n"
+                "  • Windows Component Store (WinSxS superseded packages & update cache)\n"
+                "  • Driver Store (Superseded OEM INF catalog audit)\n"
+                "  • System Storage Overhead (hiberfil.sys, error reports, shader caches)\n"
+                "  • Developer Toolchain Caches (Pip, NPM, Cargo, Docker, Go, Gradle)\n"
+                "  • User & System Temp Files (unlocked contents of %TEMP% and Temp)\n\n"
+                "Safety Guarantees:\n"
+                "  • Locked and in-use files are skipped automatically.\n"
+                "  • No personal documents, registry entries, or active drivers are removed.\n"
+                "  • Complies with active dry-run governance policy.\n\n"
+                "Do you want to proceed?"
+            )
+            if not messagebox.askyesno("Confirm Deep Storage Purge", confirm_msg):
                 return
             btn_purge_action.set_state(tk.DISABLED)
             btn_purge_action.set_text("PURGING...")
@@ -1359,9 +1569,30 @@ class HardwareGauntletGUI:
                 res = run_deep_system_optimization()
                 def done():
                     btn_purge_action.set_state(tk.NORMAL)
-                    btn_purge_action.set_text("✓ PURGED")
-                    messagebox.showinfo("Deep Storage Cleaned", f"Deep OS component and toolchain purge complete!\n\nReclaimed: {res.get('total_freed_formatted', '2.4 GB')}")
-                    root.after(3000, lambda: btn_purge_action.set_text("PURGE 2.4 GB"))
+                    if res.get("blocked"):
+                        btn_purge_action.set_text("BLOCKED")
+                        messagebox.showwarning("Cleanup Blocked", res.get("reason", "Master Kill Switch is active."))
+                        root.after(3000, lambda: btn_purge_action.set_text("PURGE STORAGE"))
+                        return
+                    reclaimed = res.get('total_freed_formatted', '0 B')
+                    is_dry = res.get('dry_run', False)
+                    if is_dry:
+                        btn_purge_action.set_text("PREVIEWED")
+                        messagebox.showinfo(
+                            "Dry-Run Preview Complete",
+                            f"Dry-run inspection finished (no files deleted per controls.json require_cleanup_dry_run=true).\n\n"
+                            f"Preview Reclaimable: {reclaimed}\n\n"
+                            f"To enable live file deletion, set 'require_cleanup_dry_run': false via EDIT CONTROLS.JSON in Utilities."
+                        )
+                    else:
+                        btn_purge_action.set_text("✓ PURGED")
+                        messagebox.showinfo("Deep Storage Cleaned", f"Deep OS component and toolchain maintenance complete!\n\nReclaimed: {reclaimed}")
+                    try:
+                        rem_res = clean_storage(dry_run=True)
+                        rem_str = rem_res.get('freed_str', 'STORAGE')
+                        root.after(3000, lambda: btn_purge_action.set_text(f"PURGE {rem_str}"))
+                    except Exception:
+                        root.after(3000, lambda: btn_purge_action.set_text("PURGE STORAGE"))
                 root.after(0, done)
             threading.Thread(target=worker, daemon=True).start()
 
@@ -1380,7 +1611,7 @@ class HardwareGauntletGUI:
         themed_widgets["cards"].append(lbl_tssd_hdr)
         themed_widgets["text_dim"].append(lbl_tssd_hdr)
 
-        lbl_tssd_val = tk.Label(tile_ssd, text="HEALTHY (33% FREE)", font=("Segoe UI", 13, "bold"), fg="#10b981")
+        lbl_tssd_val = tk.Label(tile_ssd, text="-- (--% FREE)", font=("Segoe UI", 13, "bold"), fg="#94a3b8")
         lbl_tssd_val.pack(anchor="w", pady=(4, 2))
         themed_widgets["cards"].append(lbl_tssd_val)
 
@@ -1420,7 +1651,7 @@ class HardwareGauntletGUI:
 
         btn_purge_action = PillButton(
             tile_purge_banner,
-            text="PURGE 2.4 GB",
+            text="PURGE STORAGE",
             command=do_purge_deep,
             width=140,
             height=32,
@@ -1444,7 +1675,7 @@ class HardwareGauntletGUI:
         themed_widgets["cards"].append(lbl_findings_hdr)
         themed_widgets["text_primary"].append(lbl_findings_hdr)
 
-        lbl_findings_badge = tk.Label(findings_hdr_row, text="● OPTIMAL (0 NOTICES)", font=("Segoe UI", 8, "bold"), fg="#10b981", bg="#15151a")
+        lbl_findings_badge = tk.Label(findings_hdr_row, text="● AWAITING SCAN", font=("Segoe UI", 8, "bold"), fg="#94a3b8", bg="#15151a")
         lbl_findings_badge.pack(side=tk.LEFT, padx=(10, 0))
         themed_widgets["cards"].append(lbl_findings_badge)
 
@@ -1453,10 +1684,31 @@ class HardwareGauntletGUI:
         themed_widgets["cards"].append(lbl_findings_hint)
         themed_widgets["text_muted"].append(lbl_findings_hint)
 
+        def sort_treeview_column(tree, col, reverse):
+            items = [(tree.set(k, col), k) for k in tree.get_children("")]
+            if col == "level":
+                sev_rank = {"CRITICAL": 3, "WARNING": 2, "ATTENTION": 1, "READY": 0, "STANDBY": 0, "HEALTHY": 0}
+                items.sort(key=lambda t: (sev_rank.get(str(t[0]).upper(), -1), str(t[0])), reverse=reverse)
+            else:
+                def sort_key(t):
+                    val = t[0]
+                    try:
+                        return (0, float(val))
+                    except (ValueError, TypeError):
+                        return (1, str(val).lower())
+                items.sort(key=sort_key, reverse=reverse)
+
+            for index, (_val, k) in enumerate(items):
+                tree.move(k, "", index)
+                tag = "even" if index % 2 == 0 else "odd"
+                tree.item(k, tags=(tag,))
+
+            tree.heading(col, command=lambda: sort_treeview_column(tree, col, not reverse))
+
         tree_warn = ttk.Treeview(findings_card, columns=("level", "category", "details"), show="headings", height=6)
-        tree_warn.heading("level", text="Severity")
-        tree_warn.heading("category", text="Category")
-        tree_warn.heading("details", text="Observation & Recommendation")
+        tree_warn.heading("level", text="Severity", command=lambda: sort_treeview_column(tree_warn, "level", False))
+        tree_warn.heading("category", text="Category", command=lambda: sort_treeview_column(tree_warn, "category", False))
+        tree_warn.heading("details", text="Observation & Recommendation", command=lambda: sort_treeview_column(tree_warn, "details", False))
         tree_warn.column("level", width=110, anchor="center")
         tree_warn.column("category", width=140)
         tree_warn.column("details", width=760)
@@ -1626,16 +1878,11 @@ class HardwareGauntletGUI:
             add_quick_tool("📈 PERF REPORT (perfmon)", "perfmon.exe /report")
             add_quick_tool("⚡ WINSAT BENCHMARK", "winsat.exe formal")
             add_quick_tool("🎮 DIRECTX DIAGNOSTIC", "dxdiag.exe")
-        elif sys.platform == "darwin":
-            add_quick_tool("🧠 MEMORY MONITOR", "open -a 'Activity Monitor'")
-            add_quick_tool("📈 SYSTEM PROFILER", "system_profiler SPHardwareDataType")
-            add_quick_tool("⚡ STORAGE CHECK", "diskutil list")
-            add_quick_tool("🎮 DISPLAY REPORT", "system_profiler SPDisplaysDataType")
         else:
-            add_quick_tool("🧠 MEMORY CHECK", "free -h")
-            add_quick_tool("📈 SYSTEM TOP", "x-terminal-emulator -e top || gnome-system-monitor")
-            add_quick_tool("⚡ STORAGE IO", "x-terminal-emulator -e iostat -x 1 5 || df -h")
-            add_quick_tool("🎮 PCI BUS REPORT", "x-terminal-emulator -e lspci")
+            add_quick_tool("🧠 MEMORY CHECK", [["x-terminal-emulator", "-e", "sh", "-c", "free -h; read -p 'Press Enter...'"], ["gnome-terminal", "--", "bash", "-c", "free -h; read -p 'Press Enter...'"], ["gnome-system-monitor"], ["xfce4-taskmanager"]])
+            add_quick_tool("📈 SYSTEM TOP", [["gnome-system-monitor"], ["plasma-systemmonitor"], ["xfce4-taskmanager"], ["x-terminal-emulator", "-e", "top"], ["xterm", "-e", "top"]])
+            add_quick_tool("⚡ STORAGE IO", [["x-terminal-emulator", "-e", "iostat", "-x", "1", "5"], ["gnome-terminal", "--", "iostat", "-x", "1", "5"], ["gnome-disks"], ["baobab"]])
+            add_quick_tool("🎮 PCI BUS REPORT", [["x-terminal-emulator", "-e", "sh", "-c", "lspci; read -p 'Press Enter...'"], ["gnome-terminal", "--", "bash", "-c", "lspci; read -p 'Press Enter...'"], ["hardinfo"]])
 
         # Stress Execution logic
         def on_stress_telemetry(t: Dict[str, Any]):
@@ -1648,12 +1895,18 @@ class HardwareGauntletGUI:
                 dial_cpu.update_value(f"{cpu_pct:.0f}", cpu_pct, f"{freq/1000:.1f} GHz" if freq > 0 else "ACTIVE")
 
                 gpu_temp = t.get("gpu_temp")
-                if gpu_temp is not None:
-                    t_pct = min(100.0, (gpu_temp / 100.0) * 100.0)
-                    status_str = "NOMINAL" if gpu_temp < 75 else ("WARM" if gpu_temp < 85 else "CRITICAL")
-                    dial_thermal.update_value(str(gpu_temp), t_pct, status_str)
+                cpu_temp = t.get("cpu_temp")
+                eff_temp = max(filter(lambda x: x is not None, [gpu_temp, cpu_temp]), default=None)
+                thermal_unmonitored = (t.get("thermal_protection_status") == "UNMONITORED")
+                if eff_temp is not None:
+                    t_pct = min(100.0, (eff_temp / 100.0) * 100.0)
+                    if thermal_unmonitored:
+                        status_str = "UNMONITORED"
+                    else:
+                        status_str = "NOMINAL" if eff_temp < 75 else ("WARM" if eff_temp < 85 else "CRITICAL")
+                    dial_thermal.update_value(str(int(round(eff_temp))), t_pct, status_str)
                 else:
-                    dial_thermal.update_value("NORM", progress, "PASS")
+                    dial_thermal.update_value("N/A", 0.0, "UNMONITORED")
 
                 extra_stat = ""
                 if t.get("gpu_vram_tested_mb", 0) > 0:
@@ -1663,24 +1916,109 @@ class HardwareGauntletGUI:
 
         def on_stress_complete(summary: Dict[str, Any]):
             def update():
-                stress_progress["value"] = 100
                 btn_start_stress.set_state(tk.NORMAL)
                 btn_stop_stress.set_state(tk.DISABLED)
 
-                verdict = summary.get("stability_status", "PASSED")
-                dial_cpu.update_value("0.0", 0.0, "COMPLETE")
-                lbl_stress_status.config(text=f"Status: COMPLETED in {summary.get('total_elapsed', 0)}s • Verdict: {verdict}")
+                if summary.get("status") == "disabled":
+                    stress_progress["value"] = 0
+                    dial_cpu.update_value("OFF", 0.0, "DISABLED")
+                    msg = summary.get("message", "Hardware stress testing is disabled by governance policy.")
+                    lbl_stress_status.config(text=f"Status: DISABLED • {msg}")
+                    log_console(f"[GOVERNANCE] {msg}")
+                    messagebox.showwarning("Stress Test Disabled", msg)
+                    return
+
+                if summary.get("status") == "confirmation_required":
+                    stress_progress["value"] = 0
+                    dial_cpu.update_value("0.0", 0.0, "STANDBY")
+                    dial_thermal.update_value("N/A", 0.0, "UNMONITORED")
+                    msg = summary.get("message", "Thermal sensors are unreadable for selected components.")
+                    lbl_stress_status.config(text=f"Status: UNMONITORED • {msg}")
+                    log_console(f"[THERMAL GUARD] {msg}")
+                    messagebox.showwarning("Thermal Sensor Required", msg)
+                    return
+
+                verdict = summary.get("stability_status", "FAILED")
+                is_error = bool(summary.get("status") == "error" or summary.get("error") is not None or str(verdict).startswith("ERROR"))
+                is_aborted = bool(summary.get("aborted_by_kill_switch") or summary.get("thermal_emergency_aborted"))
+                is_stopped = bool(summary.get("stopped_by_user"))
+                is_unmonitored = bool(summary.get("thermal_protection_status") == "UNMONITORED" or "UNMONITORED" in verdict)
+                is_incomplete = bool(
+                    summary.get("status") == "incomplete"
+                    or "INCOMPLETE" in verdict
+                    or summary.get("skipped_stages")
+                    or summary.get("unfinished_stages")
+                    or summary.get("incomplete_reasons")
+                )
+                is_failed = bool(summary.get("passed") is False and not (is_error or is_aborted or is_stopped or is_unmonitored or is_incomplete))
+                stress_progress["value"] = 0 if is_error else 100
+                if is_error:
+                    dial_state = "ERROR"
+                elif is_aborted:
+                    dial_state = "ABORTED"
+                elif is_stopped:
+                    dial_state = "STOPPED"
+                elif is_incomplete and not is_unmonitored:
+                    dial_state = "INCOMPLETE"
+                elif is_unmonitored:
+                    dial_state = "UNMONITORED"
+                elif is_failed:
+                    dial_state = "FAILED"
+                else:
+                    dial_state = "COMPLETE"
+                dial_cpu.update_value("0.0", 0.0, dial_state)
+                lbl_stress_status.config(text=f"Status: {dial_state} in {summary.get('total_elapsed', 0)}s • Verdict: {verdict}")
                 log_console(f"Torture benchmark finished. Verdict: {verdict}")
-                log_console(f"Peak CPU Load: {summary.get('peak_cpu_load', 0)}% | Peak GPU Temp: {summary.get('peak_gpu_temp', 'N/A')} °C")
+                
+                t_parts = []
+                if summary.get("peak_cpu_temp"):
+                    t_parts.append(f"Peak CPU Temp: {summary['peak_cpu_temp']} °C")
+                if summary.get("peak_gpu_temp"):
+                    t_parts.append(f"Peak GPU Temp: {summary['peak_gpu_temp']} °C")
+                t_str = " | ".join(t_parts) if t_parts else "Peak Thermals: N/A"
+
+                log_console(f"Peak CPU Load: {summary.get('peak_cpu_load', 0)}% | {t_str}")
                 log_console(f"RAM Integrity Errors: {summary.get('ram_errors', 0)}")
                 if summary.get("gpu_vram_tested_mb", 0) > 0:
                     log_console(f"GPU VRAM Tortured: {summary.get('gpu_vram_tested_mb')} MB ({summary.get('gpu_backend')}) | Errors: {summary.get('gpu_vram_errors', 0)}")
                 if summary.get("disk_write_speed", 0) > 0:
                     log_console(f"Disk Sequential Write: {summary.get('disk_write_speed')} MB/s | Read: {summary.get('disk_read_speed')} MB/s")
-                messagebox.showinfo("Stress Test Complete", f"Hardware Torture Benchmark Finished!\n\nVerdict: {verdict}\nPeak CPU Load: {summary.get('peak_cpu_load', 0)}%\nPeak GPU Temp: {summary.get('peak_gpu_temp', 'N/A')} °C\nRAM Bit Errors: {summary.get('ram_errors', 0)}")
+                if is_error:
+                    messagebox.showerror("Stress Test Error", f"Hardware Stress Test Failed to Complete!\n\nVerdict: {verdict}\n{summary.get('message', '')}")
+                elif is_aborted:
+                    messagebox.showwarning("Stress Test Aborted", f"Hardware Stress Test Aborted!\n\nVerdict: {verdict}\nPeak CPU Load: {summary.get('peak_cpu_load', 0)}%\n{t_str}\nRAM Bit Errors: {summary.get('ram_errors', 0)}")
+                elif is_stopped:
+                    messagebox.showinfo("Stress Test Stopped", f"Hardware Stress Test Stopped Before Completion.\n\nVerdict: {verdict}\nPeak CPU Load: {summary.get('peak_cpu_load', 0)}%\n{t_str}\nRAM Bit Errors: {summary.get('ram_errors', 0)}")
+                elif is_incomplete:
+                    messagebox.showwarning("Stress Test Incomplete", f"Hardware Stress Test is INCOMPLETE (NOT PASSED)!\n\nVerdict: {verdict}\nPeak CPU Load: {summary.get('peak_cpu_load', 0)}%\n{t_str}\nRAM Bit Errors: {summary.get('ram_errors', 0)}")
+                elif is_unmonitored:
+                    messagebox.showwarning("Stress Test Unmonitored", f"Hardware Stress Test Ran Without Full Thermal Protection!\n\nVerdict: {verdict}\nPeak CPU Load: {summary.get('peak_cpu_load', 0)}%\n{t_str}\nRAM Bit Errors: {summary.get('ram_errors', 0)}")
+                elif is_failed:
+                    messagebox.showerror("Stress Test Failed", f"Hardware Stress Test Failed Integrity Verification!\n\nVerdict: {verdict}\nPeak CPU Load: {summary.get('peak_cpu_load', 0)}%\n{t_str}\nRAM Bit Errors: {summary.get('ram_errors', 0)}")
+                else:
+                    messagebox.showinfo("Stress Test Complete", f"Hardware Torture Benchmark Finished!\n\nVerdict: {verdict}\nPeak CPU Load: {summary.get('peak_cpu_load', 0)}%\n{t_str}\nRAM Bit Errors: {summary.get('ram_errors', 0)}")
             root.after(0, update)
 
         def start_stress():
+            if is_kill_switch_active():
+                messagebox.showwarning(
+                    "Master Kill Switch Active",
+                    "Cannot start stress torture while the Master Kill Switch is active.\n\nClick '⚡ RESUME ALL' to restore operations."
+                )
+                return
+
+            if not is_feature_allowed("allow_stress_engine"):
+                enable_ok = messagebox.askyesno(
+                    "Enable Stress Engine?",
+                    "Hardware stress testing is currently disabled by manual governance policy (controls.json).\n\n"
+                    "Would you like to enable 'allow_stress_engine' and run the torture benchmark now?"
+                )
+                if not enable_ok:
+                    log_console("Stress test cancelled: allow_stress_engine remains disabled.")
+                    return
+                save_control_setting("allow_stress_engine", True, source="manual_gui")
+                log_console("[GOVERNANCE] Stress engine manually enabled via GUI confirmation.")
+
             duration_map = {0: 15, 1: 30, 2: 60, 3: 120}
             dur = duration_map.get(combo_duration.current(), 30)
 
@@ -1692,6 +2030,24 @@ class HardwareGauntletGUI:
             if not (c_on or r_on or d_on or g_on):
                 messagebox.showwarning("Selection Required", "Please select at least one subsystem to stress test.")
                 return
+
+            confirmed_unmonitored: set[str] = set()
+            probe = self.stress_engine.check_thermal_monitoring(test_cpu=c_on, test_gpu=g_on)
+            if probe["unmonitored_components"]:
+                comps = ", ".join(probe["unmonitored_components"])
+                cap = self.stress_engine.UNMONITORED_MAX_DURATION_SECONDS
+                ok_unmon = messagebox.askyesno(
+                    "Unmonitored Thermal Warning",
+                    f"Temperature sensors could not be read for: {comps}.\n\n"
+                    f"Automatic overheating protection is NOT active for those components. "
+                    f"If you proceed, runtime will be hard-capped at {cap}s and reported as UNMONITORED.\n\n"
+                    "Continue without full thermal protection?"
+                )
+                if not ok_unmon:
+                    log_console(f"Stress test cancelled: unreadable temperature for {comps}.")
+                    return
+                confirmed_unmonitored = {str(c).strip().upper() for c in probe["unmonitored_components"]}
+                dur = min(dur, cap)
 
             set_setting("stress_gpu", g_on)
 
@@ -1710,7 +2066,9 @@ class HardwareGauntletGUI:
                 ram_mb=1024,
                 gpu_vram_mb=256,
                 on_telemetry=on_stress_telemetry,
-                on_completion=on_stress_complete
+                on_completion=on_stress_complete,
+                confirm_unmonitored=bool(confirmed_unmonitored),
+                confirmed_unmonitored_components=confirmed_unmonitored,
             )
 
         def stop_stress():
@@ -1867,16 +2225,11 @@ class HardwareGauntletGUI:
             add_tool_card(tools_grid, "📈 Task Manager", "Real-time thread utilization", "taskmgr.exe")
             add_tool_card(tools_grid, "💾 Disk Management", "Partition layouts & health", "diskmgmt.msc")
             add_tool_card(tools_grid, "ℹ️ System Info", "MSInfo32 firmware tables", "msinfo32.exe")
-        elif sys.platform == "darwin":
-            add_tool_card(tools_grid, "📈 Activity Monitor", "Real-time thread utilization", "open -a 'Activity Monitor'")
-            add_tool_card(tools_grid, "💾 Disk Utility", "Partition layouts & health", "open -a 'Disk Utility'")
-            add_tool_card(tools_grid, "ℹ️ System Info", "Hardware & firmware specs", "open -a 'System Information'")
-            add_tool_card(tools_grid, "📜 System Console", "Kernel logs & diagnostic reports", "open -a 'Console'")
         else:
-            add_tool_card(tools_grid, "📈 System Monitor", "Real-time thread utilization", "gnome-system-monitor")
-            add_tool_card(tools_grid, "💾 Disk Utility", "Partition layouts & health", "gnome-disks")
-            add_tool_card(tools_grid, "ℹ️ Hardware Lister", "Kernel hardware topology", "hardinfo")
-            add_tool_card(tools_grid, "🔌 Device Control", "Drivers & PCI/USB buses", "x-terminal-emulator -e lspci")
+            add_tool_card(tools_grid, "📈 System Monitor", "Real-time thread utilization", [["gnome-system-monitor"], ["plasma-systemmonitor"], ["xfce4-taskmanager"], ["x-terminal-emulator", "-e", "top"]])
+            add_tool_card(tools_grid, "💾 Disk Utility", "Partition layouts & health", [["gnome-disks"], ["partitionmanager"], ["gparted"], ["baobab"]])
+            add_tool_card(tools_grid, "ℹ️ Hardware Lister", "Kernel hardware topology", [["hardinfo"], ["kinfocenter"], ["x-terminal-emulator", "-e", "lscpu"], ["gnome-terminal", "--", "lscpu"]])
+            add_tool_card(tools_grid, "🔌 Device Control", "Drivers & PCI/USB buses", [["x-terminal-emulator", "-e", "sh", "-c", "lspci; read -p 'Press Enter...'"], ["gnome-terminal", "--", "bash", "-c", "lspci; read -p 'Press Enter...'"], ["xterm", "-e", "lspci"]])
 
         # -------------------------------------------------------------
         # CARD 05 — All-Round System Optimization (Storage, RAM, CPU & Network)
@@ -1931,7 +2284,34 @@ class HardwareGauntletGUI:
         log_clean(f"All-Round System Optimizer online for {platform.system()} ({platform.machine()}).")
         log_clean("Select a subsystem optimization module below or trigger full pipeline.")
 
+        DESTRUCTIVE_CLEANUP_ACTIONS = {
+            "Storage Purge": "User Temporary directory (%TEMP%), Windows system Temp, crash dumps, and error reports.",
+            "Component Store Optimization": "Windows Update download cache and superseded update components.",
+            "Developer Cache Purge": "Python Pip wheel cache, NPM global cache, Docker dangling images/build cache, and Cargo/Go/Gradle caches.",
+            "Deep Software & OS Component Suite": "WinSxS component store, superseded drivers audit, hiberfil sizing, and developer caches.",
+            "Full Standard Optimization Pipeline": "Temporary storage files, cache queues, memory working sets, and DNS resolver."
+        }
+
         def run_cleanup_worker(action_name: str, target_fn: Callable):
+            blocked, block_reason = self.is_cleanup_blocked(action_name)
+            if blocked:
+                log_clean(f"[BLOCKED] {block_reason.splitlines()[0]}")
+                messagebox.showwarning("Cleanup Blocked", block_reason)
+                return
+            if action_name in DESTRUCTIVE_CLEANUP_ACTIONS:
+                scope = DESTRUCTIVE_CLEANUP_ACTIONS[action_name]
+                msg = (
+                    f"Execute {action_name}?\n\n"
+                    f"Target scope:\n{scope}\n\n"
+                    "Safety Guarantees:\n"
+                    "• Locked and in-use files will be skipped automatically.\n"
+                    "• No personal files or active system drivers will be deleted.\n\n"
+                    "Do you want to proceed?"
+                )
+                if not messagebox.askyesno(f"Confirm {action_name}", msg):
+                    log_clean(f"Action '{action_name}' cancelled by user.")
+                    return
+
             def worker():
                 root.after(0, lambda: log_clean(f"Executing: {action_name}..."))
                 try:
@@ -1941,10 +2321,14 @@ class HardwareGauntletGUI:
                         res = target_fn(log_fn=logger)
                     else:
                         res = target_fn()
-                    if res is None or (isinstance(res, dict) and res.get("success", True)):
+                    if isinstance(res, dict) and res.get("blocked"):
+                        block_msg = res.get("reason", "Master Kill Switch is active.")
+                        root.after(0, lambda m=block_msg: log_clean(f"[BLOCKED] {m}"))
+                    elif res is None or (isinstance(res, dict) and res.get("success", True)):
                         root.after(0, lambda: log_clean(f"✓ {action_name} executed successfully."))
                 except Exception as ex:
-                    root.after(0, lambda: log_clean(f"Execution error: {ex}"))
+                    err_msg = str(ex)
+                    root.after(0, lambda msg=err_msg: log_clean(f"Execution error: {msg}"))
 
             threading.Thread(target=worker, daemon=True).start()
 
@@ -2144,6 +2528,65 @@ class HardwareGauntletGUI:
         lbl_info_body.pack(anchor="w")
         themed_widgets["surface"].append(lbl_info_body)
         themed_widgets["text_dim"].append(lbl_info_body)
+
+        # Manual Governance & Safety Control Card
+        gov_card = tk.Frame(tools_scroll_content, padx=20, pady=16, highlightthickness=1)
+        gov_card.pack(fill=tk.BOTH, expand=True, pady=(16, 0))
+        themed_widgets["surface"].append(gov_card)
+        themed_widgets["borders"].append(gov_card)
+
+        lbl_gov_title = tk.Label(gov_card, text="CARD 07 — MANUAL GOVERNANCE & EMERGENCY KILL SWITCH", font=("Segoe UI", 11, "bold"))
+        lbl_gov_title.pack(anchor="w")
+        themed_widgets["surface"].append(lbl_gov_title)
+        themed_widgets["text_primary"].append(lbl_gov_title)
+
+        lbl_gov_status = tk.Label(
+            gov_card,
+            text=f"Configuration: {get_controls_file_path()} | Master Kill: {'ACTIVE' if is_kill_switch_active() else 'INACTIVE'}",
+            font=("Segoe UI", 9)
+        )
+        lbl_gov_status.pack(anchor="w", pady=(4, 10))
+        themed_widgets["surface"].append(lbl_gov_status)
+        themed_widgets["text_dim"].append(lbl_gov_status)
+        gov_ui_refs["status_lbl"] = lbl_gov_status
+
+        gov_btn_row = tk.Frame(gov_card)
+        gov_btn_row.pack(anchor="w", pady=(0, 10))
+        themed_widgets["surface"].append(gov_btn_row)
+
+        def do_open_controls_file():
+            p = initialize_controls_file_if_missing()
+            if sys.platform == "win32":
+                os.startfile(p)
+            else:
+                subprocess.Popen(["xdg-open", p])
+
+        btn_gov_card_kill = PillButton(
+            gov_btn_row,
+            text="⚡ RESUME ALL" if is_kill_switch_active() else "🛑 KILL SWITCH",
+            command=toggle_gui_kill_switch,
+            width=150,
+            height=34,
+            is_primary=True
+        )
+        btn_gov_card_kill.pack(side=tk.LEFT, padx=(0, 10))
+        themed_widgets["pill_buttons"].append(btn_gov_card_kill)
+        gov_ui_refs["card_btn"] = btn_gov_card_kill
+
+        btn_open_ctrl = PillButton(gov_btn_row, text="📝 EDIT CONTROLS.JSON", command=do_open_controls_file, width=190, height=34, is_primary=False)
+        btn_open_ctrl.pack(side=tk.LEFT)
+        themed_widgets["pill_buttons"].append(btn_open_ctrl)
+
+        gov_info_text = (
+            "• Plain-Text Governance: All toggles live in controls.json, directly editable by hand.\n"
+            "• Master Kill Switch: Halts all workers, web services, and disk writes instantly.\n"
+            "• Deterministic Overrides: Automation cannot re-enable disabled features without human action.\n"
+            "• Safe Defaults: Corrupt or missing config defaults all background & mutating features to OFF."
+        )
+        lbl_gov_body = tk.Label(gov_card, text=gov_info_text, font=("Segoe UI", 9), justify=tk.LEFT)
+        lbl_gov_body.pack(anchor="w", pady=(6, 0))
+        themed_widgets["surface"].append(lbl_gov_body)
+        themed_widgets["text_dim"].append(lbl_gov_body)
 
         # -------------------------------------------------------------
         # Theme Dispatcher
@@ -2411,8 +2854,12 @@ class HardwareGauntletGUI:
             self._is_scanning = False
             self.current_report = report
             score = report.health_score
+            report_status = getattr(report, "health_status", None)
 
-            status_text = "OPTIMAL" if score >= 85 else ("ATTENTION" if score >= 70 else "CRITICAL")
+            if report_status == "INCOMPLETE":
+                status_text = "INCOMPLETE"
+            else:
+                status_text = report_status or ("HEALTHY" if score >= 85 else ("ATTENTION" if score >= 70 else "CRITICAL"))
             dial_health.update_value(str(score), float(score), status_text)
 
             lbl_subtitle.config(text=f"Host: {report.system.hostname} • OS: {report.system.os_name} ({report.system.os_arch}) • Uptime: {report.system.uptime_formatted}")
@@ -2429,22 +2876,47 @@ class HardwareGauntletGUI:
             if cpu_pkg_temp is None:
                 try:
                     th = audit_thermal_health(log_fn=None)
-                    cpu_pkg_temp = float(th.get("cpu_temp_c", 58.0))
+                    cpu_pkg_temp = th.get("cpu_temp_c")
                 except Exception:
-                    cpu_pkg_temp = 58.0
-            lbl_hero_temp.config(text=f"{int(round(cpu_pkg_temp))}")
+                    cpu_pkg_temp = None
+
+            if cpu_pkg_temp is not None:
+                lbl_hero_temp.config(text=f"{int(round(cpu_pkg_temp))}")
+                tjmax_delta = max(0.0, 100.0 - cpu_pkg_temp)
+                lbl_hero_tjmax.config(text=f"TjMax Delta: {int(round(tjmax_delta))}°C Headroom")
+                lbl_hero_badge.config(
+                    text="STABLE" if cpu_pkg_temp < 80 else ("WARM" if cpu_pkg_temp < 90 else "THROTTLED"),
+                    fg="#10b981" if cpu_pkg_temp < 80 else ("#f59e0b" if cpu_pkg_temp < 90 else "#ef4444")
+                )
+                load_fraction = min(1.0, max(0.15, cpu_pkg_temp / 100.0))
+            else:
+                lbl_hero_temp.config(text="--")
+                lbl_hero_tjmax.config(text="TjMax Delta: N/A")
+                lbl_hero_badge.config(text="ONLINE", fg="#10b981")
+                load_fraction = 0.20
+
             lbl_hero_clock.config(text=f"{report.cpu.model[:28]} • {format_hz(report.cpu.max_clock_mhz)} Boost")
-            
-            # Update sparkline with relative load/thermal fraction
-            load_fraction = min(1.0, max(0.15, cpu_pkg_temp / 100.0))
             bento_sparkline.update_history(load_fraction)
-            
-            tjmax_delta = max(0.0, 100.0 - cpu_pkg_temp)
-            lbl_hero_tjmax.config(text=f"TjMax Delta: {int(round(tjmax_delta))}°C Headroom")
-            lbl_hero_badge.config(
-                text="STABLE" if cpu_pkg_temp < 80 else ("WARM" if cpu_pkg_temp < 90 else "THROTTLED"),
-                fg="#10b981" if cpu_pkg_temp < 80 else ("#f59e0b" if cpu_pkg_temp < 90 else "#ef4444")
-            )
+
+            # Probe fan speed
+            fan_speed = None
+            if hasattr(psutil, "sensors_fans"):
+                try:
+                    fmap = psutil.sensors_fans()
+                    if fmap:
+                        for f_entries in fmap.values():
+                            for fe in f_entries:
+                                if getattr(fe, "current", 0) > 0:
+                                    fan_speed = fe.current
+                                    break
+                            if fan_speed:
+                                break
+                except Exception:
+                    pass
+            if fan_speed is not None:
+                lbl_hero_fan.config(text=f"Fan: {fan_speed:,} RPM")
+            else:
+                lbl_hero_fan.config(text="Fan: N/A")
 
             # Bento Tile 1: Memory Allocation
             lbl_tmem_val.config(text=f"{format_bytes(report.memory.used_bytes)} / {format_bytes(report.memory.total_bytes)}")
@@ -2452,11 +2924,27 @@ class HardwareGauntletGUI:
             mem_bar_fill.place(x=0, y=0, relheight=1.0, relwidth=max(0.05, min(1.0, mem_pct)))
 
             # Bento Tile 2: SSD Health & TRIM
-            free_pct = 32
-            if report.storage.partitions:
+            has_storage_warning = any(w.category.lower() == "storage" for w in (report.warnings or []))
+            if not report.storage.partitions:
+                lbl_tssd_val.config(text="INCOMPLETE (N/A)", fg="#f59e0b")
+            else:
                 p0 = report.storage.partitions[0]
-                free_pct = max(5, int(round((p0.free_bytes / max(1, p0.total_bytes)) * 100)))
-            lbl_tssd_val.config(text=f"HEALTHY ({free_pct}% FREE)")
+                free_pct = max(0, int(round((p0.free_bytes / max(1, p0.total_bytes)) * 100)))
+                if has_storage_warning:
+                    lbl_tssd_val.config(text=f"WARNING ({free_pct}% FREE)", fg="#f59e0b")
+                else:
+                    lbl_tssd_val.config(text=f"HEALTHY ({free_pct}% FREE)", fg="#10b981")
+
+            # Update Purge Button with real calculated reclaimable bytes
+            try:
+                cs_dry = clean_storage(dry_run=True)
+                f_str = cs_dry.get("freed_str")
+                if f_str and f_str != "0 B":
+                    btn_purge_action.set_text(f"PURGE {f_str}")
+                else:
+                    btn_purge_action.set_text("PURGE STORAGE")
+            except Exception:
+                btn_purge_action.set_text("PURGE STORAGE")
 
             def populate_tree(tree, rows):
                 tree.delete(*tree.get_children())
@@ -2471,13 +2959,19 @@ class HardwareGauntletGUI:
                     warn_rows.append((w.level, w.category, f"{w.title}: {w.description}"))
                 w_cnt = len(report.warnings)
                 lbl_findings_badge.config(
-                    text=f"● {w_cnt} NOTICE{'S' if w_cnt > 1 else ''}",
+                    text=f"● {'INCOMPLETE • ' if status_text == 'INCOMPLETE' else ''}{w_cnt} NOTICE{'S' if w_cnt > 1 else ''}",
+                    fg="#f59e0b"
+                )
+            elif status_text == "INCOMPLETE":
+                warn_rows.append(("INFO", "Telemetry", "Critical hardware telemetry could not be read."))
+                lbl_findings_badge.config(
+                    text="● INCOMPLETE",
                     fg="#f59e0b"
                 )
             else:
                 warn_rows.append(("HEALTHY", "System", "All hardware components operating with optimal parameters."))
                 lbl_findings_badge.config(
-                    text="● OPTIMAL (0 NOTICES)",
+                    text="● HEALTHY (0 NOTICES)",
                     fg="#10b981"
                 )
             populate_tree(tree_warn, warn_rows)
@@ -2531,9 +3025,14 @@ class HardwareGauntletGUI:
             populate_tree(tree_storage, storage_rows)
 
             # Security & Network
+            tpm_details = (
+                f"Spec: {report.security.tpm_version or '2.0'} - Hardware cryptography & BitLocker anchor"
+                if report.security.tpm_present
+                else "Not Detected (Disabled in BIOS or No TPM Hardware)"
+            )
             sec_rows = [
                 ("UEFI Secure Boot", "Enabled" if report.security.secure_boot else "Disabled", "Protects boot integrity against unauthorized bootloaders and rootkits"),
-                ("TPM 2.0 Security", "Active" if report.security.tpm_present else "Not Detected", f"Spec: {report.security.tpm_version or '2.0'} - Hardware cryptography & BitLocker anchor"),
+                ("TPM 2.0 Security", "Active" if report.security.tpm_present else "Not Detected", tpm_details),
                 ("Hardware Virtualization", "Enabled" if report.security.virtualization_enabled else "Disabled", "Firmware virtualization enabled for WSL2, Hyper-V, Docker, and VMs")
             ]
             for iface in report.network.interfaces:
@@ -2548,6 +3047,7 @@ class HardwareGauntletGUI:
                 rep = self.engine.run_full_scan()
                 root.after(0, update_ui_with_report, rep)
             except Exception as ex:
+                err_msg = str(ex)
                 def on_error():
                     self._is_scanning = False
                     btn_scan.set_state(tk.NORMAL)
@@ -2555,8 +3055,8 @@ class HardwareGauntletGUI:
                     btn_overview_scan.set_state(tk.NORMAL)
                     btn_overview_scan.set_text("▶ RUN SCAN")
                     dial_health.update_value("ERR", 0.0, "FAILED")
-                    lbl_subtitle.config(text=f"Scan error: {ex}")
-                    messagebox.showerror("Scan Failed", f"Hardware diagnostic scan encountered an error:\n{ex}")
+                    lbl_subtitle.config(text=f"Scan error: {err_msg}")
+                    messagebox.showerror("Scan Failed", f"Hardware diagnostic scan encountered an error:\n{err_msg}")
                 root.after(0, on_error)
 
         def on_window_close():
@@ -2595,6 +3095,18 @@ class HardwareGauntletGUI:
                 copied_text = str(vals[1])
             else:
                 copied_text = " | ".join(str(v) for v in vals)
+
+            if getattr(self, "anonymize_export", False):
+                from hwscan.core.anonymizer import scrub_pii_text
+                import socket
+                copied_text = scrub_pii_text(copied_text)
+                try:
+                    hname = socket.gethostname()
+                    if hname:
+                        copied_text = copied_text.replace(hname, "DESKTOP-ANONYMIZED")
+                except Exception:
+                    pass
+
             root.clipboard_clear()
             root.clipboard_append(copied_text)
             orig_txt = lbl_subtitle.cget("text")
@@ -2605,8 +3117,11 @@ class HardwareGauntletGUI:
             tree.bind("<Double-1>", on_tree_double_click)
 
         # Productivity Hotkeys
+        def _bind_tab_hotkey(key_num: int, tab_idx: int) -> None:
+            root.bind(f"<Control-Key-{key_num}>", lambda _e: switch_tab(tab_idx))
+
         for num in range(1, min(9, len(tab_pages) + 1)):
-            root.bind(f"<Control-Key-{num}>", lambda e, idx=num-1: switch_tab(idx))
+            _bind_tab_hotkey(num, num - 1)
 
         root.bind("<F5>", lambda e: do_scan())
         root.bind("<Control-r>", lambda e: do_scan())
@@ -2630,7 +3145,7 @@ class HardwareGauntletGUI:
             import socket
             hname = socket.gethostname()
             u = platform.uname()
-            lbl_subtitle.config(text=f"Host: {hname} • OS: {u.system} {u.release()} ({u.machine()}) • Ready to audit")
+            lbl_subtitle.config(text=f"Host: {hname} • OS: {u.system} {u.release} ({u.machine}) • Ready to audit")
 
             vm = psutil.virtual_memory()
             lbl_tmem_val.config(text=f"{vm.used / (1024**3):.1f} / {vm.total / (1024**3):.1f} GB")
@@ -2641,8 +3156,30 @@ class HardwareGauntletGUI:
 
             root_drive = os.path.splitdrive(os.path.abspath("."))[0] or "/"
             du = psutil.disk_usage(root_drive)
-            free_pct = max(5, int(round((du.free / max(1, du.total)) * 100)))
-            lbl_tssd_val.config(text=f"HEALTHY ({free_pct}% FREE)")
+            free_pct = max(0, int(round((du.free / max(1, du.total)) * 100)))
+            lbl_tssd_val.config(text=f"AWAITING SCAN ({free_pct}% FREE)")
+
+            # Check for fan sensor availability
+            has_fans = False
+            if hasattr(psutil, "sensors_fans"):
+                try:
+                    fmap = psutil.sensors_fans()
+                    has_fans = bool(fmap)
+                except Exception:
+                    pass
+            if not has_fans:
+                lbl_hero_fan.config(text="Fan: N/A")
+
+            # Asynchronously calculate purgeable storage space without freezing UI
+            def _prime_purge_calc():
+                try:
+                    p_res = clean_storage(dry_run=True)
+                    p_str = p_res.get("freed_str")
+                    if p_str and p_str != "0 B":
+                        root.after(0, lambda: btn_purge_action.set_text(f"PURGE {p_str}"))
+                except Exception:
+                    pass
+            threading.Thread(target=_prime_purge_calc, daemon=True).start()
         except Exception:
             pass
 
@@ -2653,6 +3190,8 @@ class HardwareGauntletGUI:
 
 def launch_gui(prefer_engine: str = "auto") -> None:
     """Convenience launcher for HardwareGauntletGUI."""
+    _hide_standalone_console_if_double_clicked()
+    enable_high_dpi_awareness()
     gui = HardwareGauntletGUI()
     gui.run(prefer_engine=prefer_engine)
 

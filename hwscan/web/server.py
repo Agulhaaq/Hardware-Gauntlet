@@ -1,11 +1,19 @@
 """Embedded Web Server and Multi-OS Download Portal for Hardware Gauntlet."""
 
-import os
-import sys
-import json
-import socket
+import socketserver
+import time
+import secrets
+import html as html_lib
+import ipaddress
+import re
+import threading
+import logging
+from collections import defaultdict
+from typing import Optional, Dict, List
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
+
+logger = logging.getLogger(__name__)
 
 from hwscan.core.system_info import HardwareScannerEngine
 from hwscan.reporters.html_reporter import HTMLReporter
@@ -217,10 +225,6 @@ PORTAL_HTML = """<!DOCTYPE html>
                     <li>NVIDIA / AMD / Intel GPU telemetry</li>
                 </ul>
                 <a href="/install.ps1" download="install.ps1" class="btn-download">Download Windows Script</a>
-                <div class="cmd-box">
-                    <span>irm http://localhost:8080/install.ps1 | iex</span>
-                    <button class="copy-btn" onclick="copyText('irm http://localhost:8080/install.ps1 | iex')">Copy</button>
-                </div>
             </div>
 
             <!-- macOS Card -->
@@ -239,10 +243,6 @@ PORTAL_HTML = """<!DOCTYPE html>
                     <li>Battery cycle & health condition audit</li>
                 </ul>
                 <a href="/install.sh" download="install.sh" class="btn-download">Download macOS Script</a>
-                <div class="cmd-box">
-                    <span>curl -fsSL http://localhost:8080/install.sh | bash</span>
-                    <button class="copy-btn" onclick="copyText('curl -fsSL http://localhost:8080/install.sh | bash')">Copy</button>
-                </div>
             </div>
 
             <!-- Linux Card -->
@@ -261,10 +261,6 @@ PORTAL_HTML = """<!DOCTYPE html>
                     <li>Server & Desktop hardware audit</li>
                 </ul>
                 <a href="/install.sh" download="install.sh" class="btn-download">Download Linux Script</a>
-                <div class="cmd-box">
-                    <span>curl -fsSL http://localhost:8080/install.sh | bash</span>
-                    <button class="copy-btn" onclick="copyText('curl -fsSL http://localhost:8080/install.sh | bash')">Copy</button>
-                </div>
             </div>
         </div>
 
@@ -276,8 +272,8 @@ PORTAL_HTML = """<!DOCTYPE html>
                     <p style="color: var(--text-dim); font-size: 0.9rem;">Real-time scan from host: <strong>{{HOSTNAME}}</strong></p>
                 </div>
                 <div class="btn-group">
-                    <a href="/export/html" class="btn-action">📄 Full HTML Report</a>
-                    <a href="/export/json" class="btn-action">💾 JSON API</a>
+                    <button type="button" onclick="downloadExport('/export/html', 'hardware-report.html')" class="btn-action" style="cursor: pointer;">📄 Full HTML Report</button>
+                    <button type="button" onclick="downloadExport('/export/json', 'hardware-report.json')" class="btn-action" style="cursor: pointer;">💾 JSON API</button>
                     <button onclick="refreshScan()" class="btn-action" style="cursor: pointer;">🔄 Refresh</button>
                 </div>
             </div>
@@ -343,14 +339,38 @@ PORTAL_HTML = """<!DOCTYPE html>
             }
         })();
 
-        function copyText(txt) {
-            navigator.clipboard.writeText(txt).then(() => {
-                alert("Command copied to clipboard: " + txt);
-            });
+        async function downloadExport(endpoint, fallbackFilename) {
+            const headers = {};
+            if (window.AUTH_TOKEN) {
+                headers["Authorization"] = "Bearer " + window.AUTH_TOKEN;
+            }
+            const response = await fetch(endpoint, { method: "GET", headers });
+            if (!response.ok) {
+                alert("Export download failed (HTTP " + response.status + ")");
+                return;
+            }
+            const blob = await response.blob();
+            let filename = fallbackFilename;
+            const disposition = response.headers.get("Content-Disposition") || "";
+            const match = disposition.match(/filename="?([^";]+)"?/i);
+            if (match && match[1]) {
+                filename = match[1];
+            }
+            const blobUrl = URL.createObjectURL(blob);
+            const link = document.createElement("a");
+            link.href = blobUrl;
+            link.download = filename;
+            link.style.display = "none";
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
         }
 
         function refreshScan() {
-            location.reload();
+            const url = new URL(window.location.href);
+            url.searchParams.set("refresh", "1");
+            window.location.href = url.toString();
         }
     </script>
 </body>
@@ -358,76 +378,232 @@ PORTAL_HTML = """<!DOCTYPE html>
 """
 
 
-class HardwareServerHandler(BaseHTTPRequestHandler):
-    """HTTP Request Handler for Hardware Gauntlet Web UI & API."""
+# IP-based sliding window rate limiter: client_ip -> list of timestamps
+_RATE_LIMITS: Dict[str, List[float]] = defaultdict(list)
+_RATE_LIMIT_LOCK = threading.Lock()
+RATE_LIMIT_WINDOW = 60.0  # seconds
+RATE_LIMIT_MAX = 60       # requests per window
+RATE_LIMIT_MAX_TRACKED_IPS = 10000  # Cap table size against memory exhaustion DoS
 
+
+class ThreadedHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
+    """Multi-threaded HTTP Server ensuring slow or concurrent clients do not block other connections."""
+    daemon_threads = True
+
+
+class HardwareServerHandler(BaseHTTPRequestHandler):
+    """Secure HTTP Request Handler for Hardware Gauntlet Web UI & API."""
+
+    timeout = 10.0  # 10s socket timeout prevents Slowloris DoS attacks
     engine = HardwareScannerEngine()
     html_reporter = HTMLReporter()
     json_reporter = JSONReporter()
+    auth_token: Optional[str] = None
+
+    def _write_body(self, data: bytes):
+        """Send response body only if method is not HEAD (RFC 7231 compliance)."""
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def _check_rate_limit(self) -> bool:
+        client_ip = self.client_address[0]
+        now = time.time()
+        with _RATE_LIMIT_LOCK:
+            # Memory exhaustion protection: if table grows large, evict dead IP entries
+            if len(_RATE_LIMITS) > RATE_LIMIT_MAX_TRACKED_IPS:
+                stale_ips = [ip for ip, ts in _RATE_LIMITS.items() if not ts or (now - ts[-1] >= RATE_LIMIT_WINDOW)]
+                for ip in stale_ips:
+                    _RATE_LIMITS.pop(ip, None)
+
+            timestamps = _RATE_LIMITS[client_ip]
+            # Prune old timestamps
+            pruned = [t for t in timestamps if now - t < RATE_LIMIT_WINDOW]
+            if len(pruned) >= RATE_LIMIT_MAX:
+                _RATE_LIMITS[client_ip] = pruned
+                return False
+            pruned.append(now)
+            _RATE_LIMITS[client_ip] = pruned
+            return True
+
+    def _send_security_headers(self, content_type: str = "text/html; charset=utf-8"):
+        self.send_header("Content-Type", content_type)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", "default-src 'self' 'unsafe-inline'; img-src 'self' data:;")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if getattr(self, "_used_query_token", False):
+            self.send_header("Warning", '299 - "Query token authentication is deprecated; use Authorization: Bearer <token>"')
+        
+        # Safe CORS: only allow matching loopback origins
+        origin = self.headers.get("Origin", "")
+        server_port = getattr(self.server, "server_port", 8080)
+        allowed = (
+            f"http://127.0.0.1:{server_port}",
+            f"http://localhost:{server_port}",
+        )
+        if origin in allowed:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+
+    def _is_authorized(self, parsed_url) -> bool:
+        if not self.auth_token:
+            return True
+        # Use secrets.compare_digest for constant-time comparison to prevent side-channel timing attacks
+        auth_hdr = self.headers.get("Authorization", "")
+        if auth_hdr.startswith("Bearer "):
+            token = auth_hdr[7:].strip()
+            if secrets.compare_digest(token, self.auth_token):
+                return True
+        # Check query parameter ?token=<token>
+        query = parse_qs(parsed_url.query)
+        q_token = query.get("token", [""])[0]
+        if q_token and secrets.compare_digest(q_token, self.auth_token):
+            self._used_query_token = True
+            logger.warning(
+                "Authentication via ?token= query parameter is deprecated and risks credential leakage in logs; "
+                "use Authorization: Bearer <token> instead."
+            )
+            return True
+        return False
 
     def do_GET(self):
+        try:
+            from hwscan.core.governance import is_kill_switch_active
+            if is_kill_switch_active():
+                self.send_response(503)
+                self._send_security_headers("application/json; charset=utf-8")
+                self.end_headers()
+                self._write_body(b'{"error": "Service Unavailable - Master Kill Switch Active"}')
+                return
+        except Exception:
+            self.send_response(503)
+            self._send_security_headers("application/json; charset=utf-8")
+            self.end_headers()
+            self._write_body(b'{"error": "Service Unavailable - Governance Check Failed"}')
+            return
+
+        if not self._check_rate_limit():
+            self.send_response(429)
+            self._send_security_headers("application/json; charset=utf-8")
+            self.end_headers()
+            self._write_body(b'{"error": "Too Many Requests - Rate limit exceeded"}')
+            return
+
         parsed = urlparse(self.path)
         path = parsed.path
 
         if path in ("/", "/index.html"):
-            self._handle_home()
-        elif path == "/api/scan":
-            self._handle_api_scan()
-        elif path == "/export/html":
-            self._handle_export_html()
-        elif path == "/export/json":
-            self._handle_export_json()
+            if not self._is_authorized(parsed):
+                self.send_response(401)
+                self._send_security_headers("text/html; charset=utf-8")
+                self.end_headers()
+                self._write_body(b"<!DOCTYPE html><html><body><h1>401 Unauthorized</h1><p>Authentication token required. Provide ?token=... or Authorization: Bearer ... header.</p></body></html>")
+                return
+            self._handle_home(parsed)
+        elif path in ("/api/scan", "/export/html", "/export/json"):
+            if not self._is_authorized(parsed):
+                self.send_response(401)
+                self._send_security_headers("application/json; charset=utf-8")
+                self.end_headers()
+                self._write_body(b'{"error": "Unauthorized. Provide valid Authorization header or ?token=..."}')
+                return
+            if path == "/api/scan":
+                self._handle_api_scan()
+            elif path == "/export/html":
+                self._handle_export_html()
+            elif path == "/export/json":
+                self._handle_export_json()
         elif path == "/install.ps1":
             self._handle_install_ps1()
         elif path == "/install.sh":
             self._handle_install_sh()
         else:
-            self.send_error(404, "Endpoint Not Found")
+            self.send_response(404)
+            self._send_security_headers("application/json; charset=utf-8")
+            self.end_headers()
+            self._write_body(b'{"error": "Endpoint Not Found"}')
 
-    def _handle_home(self):
-        report = self.engine.run_full_scan()
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_POST(self):
+        self._send_method_not_allowed()
+
+    def do_PUT(self):
+        self._send_method_not_allowed()
+
+    def do_DELETE(self):
+        self._send_method_not_allowed()
+
+    def _drain_request_body(self):
+        try:
+            content_length = int(self.headers.get("Content-Length", 0))
+            if content_length > 0:
+                self.rfile.read(min(content_length, 65536))
+        except Exception:
+            pass
+
+    def _send_method_not_allowed(self):
+        self._drain_request_body()
+        self.send_response(405)
+        self._send_security_headers("application/json; charset=utf-8")
+        self.send_header("Allow", "GET, HEAD")
+        self.end_headers()
+        self._write_body(b'{"error": "Method Not Allowed. Only GET and HEAD requests are supported."}')
+
+    def _handle_home(self, parsed_url):
+        query = parse_qs(parsed_url.query)
+        force_refresh = query.get("refresh", [""])[0] in ("1", "true")
+        report = self.engine.run_full_scan(force=force_refresh, ttl_seconds=5.0)
         html = PORTAL_HTML
-        html = html.replace("{{HOSTNAME}}", report.system.hostname)
-        html = html.replace("{{OS_NAME}}", f"{report.system.os_name} ({report.system.os_arch})")
-        html = html.replace("{{CPU_MODEL}}", report.cpu.model)
-        html = html.replace("{{RAM_INFO}}", f"{report.memory.percent}% used of {report.memory.total_bytes // (1024**3)} GB")
+
+        html = html.replace("{{HOSTNAME}}", html_lib.escape(report.system.hostname))
+        html = html.replace("{{OS_NAME}}", html_lib.escape(f"{report.system.os_name} ({report.system.os_arch})"))
+        html = html.replace("{{CPU_MODEL}}", html_lib.escape(report.cpu.model))
+        html = html.replace("{{RAM_INFO}}", html_lib.escape(f"{report.memory.percent}% used of {report.memory.total_bytes // (1024**3)} GB"))
         gpu_str = report.gpu.devices[0].name if report.gpu.devices else "Integrated Graphics"
-        html = html.replace("{{GPU_INFO}}", gpu_str)
+        html = html.replace("{{GPU_INFO}}", html_lib.escape(gpu_str))
         html = html.replace("{{HEALTH_SCORE}}", str(report.health_score))
         sec_str = "Secure Boot OK" if report.security.secure_boot else "Standard"
-        html = html.replace("{{SECURITY_INFO}}", sec_str)
+        html = html.replace("{{SECURITY_INFO}}", html_lib.escape(sec_str))
+
+        # Token pass-through if configured
+        if self.auth_token:
+            token_script = f'<script>window.AUTH_TOKEN = "{html_lib.escape(self.auth_token)}";</script>'
+            html = html.replace("</head>", f"{token_script}\n</head>")
 
         self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self._send_security_headers("text/html; charset=utf-8")
         self.end_headers()
-        self.wfile.write(html.encode("utf-8"))
+        self._write_body(html.encode("utf-8"))
 
     def _handle_api_scan(self):
-        report = self.engine.run_full_scan()
+        report = self.engine.run_full_scan(ttl_seconds=5.0)
         data = self.json_reporter.to_json(report)
         self.send_response(200)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self._send_security_headers("application/json; charset=utf-8")
         self.end_headers()
-        self.wfile.write(data.encode("utf-8"))
+        self._write_body(data.encode("utf-8"))
 
     def _handle_export_html(self):
-        report = self.engine.run_full_scan()
+        report = self.engine.run_full_scan(ttl_seconds=5.0)
         html = self.html_reporter.to_html(report)
+        clean_host = re.sub(r'[^a-zA-Z0-9_\-\.]', '_', report.system.hostname)
         self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Disposition", f"attachment; filename=hardware-report-{report.system.hostname}.html")
+        self._send_security_headers("text/html; charset=utf-8")
+        self.send_header("Content-Disposition", f"attachment; filename=hardware-report-{clean_host}.html")
         self.end_headers()
-        self.wfile.write(html.encode("utf-8"))
+        self._write_body(html.encode("utf-8"))
 
     def _handle_export_json(self):
-        report = self.engine.run_full_scan()
+        report = self.engine.run_full_scan(ttl_seconds=5.0)
         data = self.json_reporter.to_json(report)
+        clean_host = re.sub(r'[^a-zA-Z0-9_\-\.]', '_', report.system.hostname)
         self.send_response(200)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Disposition", f"attachment; filename=hardware-report-{report.system.hostname}.json")
+        self._send_security_headers("application/json; charset=utf-8")
+        self.send_header("Content-Disposition", f"attachment; filename=hardware-report-{clean_host}.json")
         self.end_headers()
-        self.wfile.write(data.encode("utf-8"))
+        self._write_body(data.encode("utf-8"))
 
     def _handle_install_ps1(self):
         script = """# Hardware Gauntlet Standalone Portable Windows Runner (Zero Installation)
@@ -443,9 +619,9 @@ if (Get-Command python -ErrorAction SilentlyContinue) {
 }
 """
         self.send_response(200)
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self._send_security_headers("text/plain; charset=utf-8")
         self.end_headers()
-        self.wfile.write(script.encode("utf-8"))
+        self._write_body(script.encode("utf-8"))
 
     def _handle_install_sh(self):
         script = """#!/usr/bin/env bash
@@ -461,18 +637,119 @@ else
 fi
 """
         self.send_response(200)
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self._send_security_headers("text/plain; charset=utf-8")
         self.end_headers()
-        self.wfile.write(script.encode("utf-8"))
+        self._write_body(script.encode("utf-8"))
 
 
-def start_server(host: str = "0.0.0.0", port: int = 8080) -> None:
-    """Start the Hardware Gauntlet web portal and API server."""
-    server = HTTPServer((host, port), HardwareServerHandler)
-    print(f"[*] Hardware Gauntlet Web Portal running at http://{host}:{port}/")
-    print(f"[*] View live dashboard and OS downloads in your browser.")
+def is_loopback_host(host: str) -> bool:
+    """Return True only if *host* resolves syntactically to a loopback address."""
+    if not host:
+        return False
+    candidate = host.strip()
+    if candidate.startswith("[") and candidate.endswith("]"):
+        candidate = candidate[1:-1]
+    candidate = candidate.split("%", 1)[0].strip()
+    if not candidate:
+        return False
+    if candidate.rstrip(".").lower() == "localhost":
+        return True
     try:
+        return ipaddress.ip_address(candidate).is_loopback
+    except ValueError:
+        return False
+
+
+def start_server(
+    host: str = "127.0.0.1",
+    port: int = 8080,
+    auth_token: Optional[str] = None,
+    require_auth: bool = False,
+    kill_check_interval: float = 1.0,
+) -> None:
+    """Start the Hardware Gauntlet web portal and API server."""
+    try:
+        from hwscan.core.governance import (
+            is_feature_allowed,
+            is_kill_switch_active,
+            register_killable_worker,
+            unregister_killable_worker,
+        )
+        if is_kill_switch_active() or not is_feature_allowed("allow_embedded_web_server"):
+            print("[!] GOVERNANCE: Embedded web server is disabled by manual governance policy (allow_embedded_web_server=False or kill switch active).")
+            print("[!] To enable, edit controls.json or run: python scripts/manual_control.py set allow_embedded_web_server on")
+            return
+    except Exception as ex:
+        print(f"[!] GOVERNANCE: Refusing to start web server because governance check failed ({ex}).")
+        return
+
+    if require_auth and not auth_token:
+        auth_token = secrets.token_hex(16)
+
+    HardwareServerHandler.auth_token = auth_token
+
+    if not is_loopback_host(host):
+        warn_msg = (
+            f"[!] WARNING: Binding web portal to non-loopback host '{host}' over unencrypted HTTP. "
+            "Authentication tokens and hardware reports would travel unencrypted over the network; "
+            "use SSH port forwarding or a TLS reverse proxy instead."
+        )
+        logger.warning(warn_msg)
+        print(warn_msg)
+
+    server = ThreadedHTTPServer((host, port), HardwareServerHandler)
+    try:
+        register_killable_worker(server.shutdown)
+    except Exception:
+        pass
+    token_url_suffix = f"?token={auth_token}" if auth_token else ""
+    print(f"[*] Hardware Gauntlet Web Portal running at http://{host}:{port}/{token_url_suffix}")
+    if auth_token:
+        print(f"[*] Security Token: {auth_token}")
+    print("[*] View live dashboard and OS downloads in your browser.")
+
+    stop_watch = threading.Event()
+    interval = max(0.01, float(kill_check_interval))
+
+    def _watch_kill_switch() -> None:
+        while not stop_watch.wait(timeout=interval):
+            killed = False
+            try:
+                if is_kill_switch_active() or not is_feature_allowed("allow_embedded_web_server"):
+                    killed = True
+            except Exception:
+                # Fail closed if governance controls become unreadable while serving
+                killed = True
+            if killed:
+                print("\n[!] GOVERNANCE: Kill switch active or web portal disabled; shutting down server.")
+                try:
+                    server.shutdown()
+                except Exception:
+                    pass
+                break
+
+    watch_thread = threading.Thread(target=_watch_kill_switch, daemon=True)
+    try:
+        try:
+            should_abort = is_kill_switch_active() or not is_feature_allowed("allow_embedded_web_server")
+        except Exception:
+            should_abort = True
+        if should_abort:
+            print("[!] GOVERNANCE: Embedded web server aborted because kill switch activated before startup.")
+            return
+        watch_thread.start()
         server.serve_forever()
     except KeyboardInterrupt:
         print("\n[*] Server stopped.")
-        server.server_close()
+    finally:
+        stop_watch.set()
+        if watch_thread.is_alive():
+            watch_thread.join(timeout=1.0)
+        try:
+            unregister_killable_worker(server.shutdown)
+        except Exception:
+            pass
+        try:
+            server.server_close()
+        except Exception:
+            pass

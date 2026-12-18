@@ -3,6 +3,10 @@ __pycache__/
 *.py[cod]
 *$py.class
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+scratch/
 
 # C extensions
 *.so
@@ -23,15 +27,27 @@ venv/
 env/
 ENV/
 
-# Output reports
+# Output reports and runtime state
 *.html
-!distribution/download_page.html
 *.json
 !hwscan/data/*.json
+!hwscan/locales/*.json
 !channels/*.json
+!controls.json
+channel_config.json
+governance_audit.log
+*.log
 patches/
 *.md
 !README.md
+!SECURITY.md
+!CLEANUP_DECISIONS.md
+!QA_REPORT.md
+
+# Environment and secrets
+.env
+.env.*
+.env.local
 
 # IDEs
 .idea/

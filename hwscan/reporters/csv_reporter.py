@@ -4,17 +4,18 @@ Generates tabular CSV reports suitable for spreadsheet analysis,
 IT asset management, and automated fleet inventory tracking.
 """
 
+import os
 import csv
 import io
-from typing import List, Tuple
+from typing import ClassVar, List, Tuple
 from hwscan.core.models import HardwareReport
-from hwscan.core.utils import format_bytes, format_hz
+from hwscan.core.utils import format_bytes
 
 
 class CSVReporter:
     """Exports HardwareReport as flattened CSV records."""
 
-    HEADERS = ["Category", "Subsystem", "Property", "Value", "Unit_or_Details"]
+    HEADERS: ClassVar[List[str]] = ["Category", "Subsystem", "Property", "Value", "Unit_or_Details"]
 
     def to_rows(self, report: HardwareReport) -> List[Tuple[str, str, str, str, str]]:
         rows: List[Tuple[str, str, str, str, str]] = []
@@ -54,8 +55,8 @@ class CSVReporter:
         rows.append(("Processor", "CPU", "Architecture", str(cpu.architecture), ""))
         rows.append(("Processor", "CPU", "Physical Cores", str(cpu.physical_cores), "Cores"))
         rows.append(("Processor", "CPU", "Logical Cores", str(cpu.logical_cores), "Threads"))
-        rows.append(("Processor", "CPU", "Base Clock", f"{cpu.base_clock_mhz:.0f}", "MHz"))
-        rows.append(("Processor", "CPU", "Max Clock", f"{cpu.max_clock_mhz:.0f}", "MHz"))
+        rows.append(("Processor", "CPU", "Base Clock", f"{cpu.base_clock_mhz:.0f}" if cpu.base_clock_mhz > 0 else "N/A", "MHz" if cpu.base_clock_mhz > 0 else ""))
+        rows.append(("Processor", "CPU", "Max Clock", f"{cpu.max_clock_mhz:.0f}" if cpu.max_clock_mhz > 0 else "N/A", "MHz" if cpu.max_clock_mhz > 0 else ""))
         rows.append(("Processor", "CPU", "Usage Percent", f"{cpu.current_usage_percent:.1f}", "%"))
         rows.append(("Processor", "CPU", "L2 Cache", str(cpu.cache_l2), ""))
         rows.append(("Processor", "CPU", "L3 Cache", str(cpu.cache_l3), ""))
@@ -75,8 +76,9 @@ class CSVReporter:
 
         for idx, mod in enumerate(mem.modules, start=1):
             slot_name = f"Slot {idx} ({mod.bank_label})"
+            speed_str = f"{mod.speed_mhz} MHz" if mod.speed_mhz and mod.speed_mhz > 0 else "N/A"
             rows.append(("Memory", slot_name, "Capacity", str(mod.capacity_formatted), f"{mod.capacity_bytes} bytes"))
-            rows.append(("Memory", slot_name, "Type", str(mod.memory_type), f"{mod.speed_mhz} MHz"))
+            rows.append(("Memory", slot_name, "Type", str(mod.memory_type), speed_str))
             rows.append(("Memory", slot_name, "Manufacturer", str(mod.manufacturer), ""))
             rows.append(("Memory", slot_name, "Part Number", str(mod.part_number), ""))
 
@@ -148,8 +150,11 @@ class CSVReporter:
 
         return rows
 
-    def to_csv(self, report: HardwareReport) -> str:
+    def to_csv(self, report: HardwareReport, anonymize: bool = False) -> str:
         """Convert HardwareReport to CSV string."""
+        if anonymize:
+            from hwscan.core.anonymizer import anonymize_report
+            report = anonymize_report(report)
         output = io.StringIO()
         writer = csv.writer(output, lineterminator="\n")
         writer.writerow(self.HEADERS)
@@ -157,10 +162,11 @@ class CSVReporter:
             writer.writerow(row)
         return output.getvalue()
 
-    def write_file(self, report: HardwareReport, filepath: str) -> None:
-        """Write HardwareReport directly to a CSV file."""
-        with open(filepath, "w", newline="", encoding="utf-8") as f:
-            writer = csv.writer(f, lineterminator="\n")
-            writer.writerow(self.HEADERS)
-            for row in self.to_rows(report):
-                writer.writerow(row)
+    def write_file(self, report: HardwareReport, filepath: str, anonymize: bool = False) -> None:
+        """Write HardwareReport directly to a CSV file with UTF-8 BOM for Excel compatibility."""
+        parent = os.path.dirname(os.path.abspath(filepath))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        csv_content = self.to_csv(report, anonymize=anonymize)
+        with open(filepath, "w", newline="", encoding="utf-8-sig") as f:
+            f.write(csv_content)

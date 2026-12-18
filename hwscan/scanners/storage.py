@@ -1,10 +1,9 @@
 """Storage (Physical Disks & Partitions) Scanner for Hardware Gauntlet."""
 
-import os
 import sys
 import platform
 import json
-from typing import List
+from typing import Any, Dict
 
 try:
     import psutil
@@ -14,6 +13,28 @@ except ImportError:
 from hwscan.scanners.base import BaseScanner
 from hwscan.core.models import StorageInfo, PhysicalDisk, StoragePartition
 from hwscan.core.utils import run_command, run_powershell_json, format_bytes
+
+
+DISK_HEALTH_STATUS_MAP: Dict[int, str] = {
+    0: "Healthy",
+    1: "Warning",
+    2: "Unhealthy",
+    5: "Unknown",
+}
+
+
+def normalize_disk_health_status(raw: Any) -> str:
+    """Map Windows physical-disk HealthStatus integers/strings to canonical text labels."""
+    if raw is None or isinstance(raw, bool):
+        return "Unknown"
+    if isinstance(raw, int):
+        return DISK_HEALTH_STATUS_MAP.get(raw, str(raw))
+    text = str(raw).strip()
+    if not text:
+        return "Unknown"
+    if text.isdigit():
+        return DISK_HEALTH_STATUS_MAP.get(int(text), text)
+    return text
 
 
 class StorageScanner(BaseScanner):
@@ -70,57 +91,37 @@ class StorageScanner(BaseScanner):
             pass
 
     def _scan_windows_drives(self, info: StorageInfo) -> None:
-        # First try Get-PhysicalDisk (modern Windows 10/11)
+        # First try Get-PhysicalDisk with combined StorageReliabilityCounter (modern Windows 10/11)
         try:
             raw_json = run_powershell_json(
-                "Get-PhysicalDisk | Select-Object FriendlyName, DeviceId, MediaType, BusType, Size, SerialNumber, HealthStatus"
+                "Get-PhysicalDisk | ForEach-Object { $d = $_; $r = $d | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue; [PSCustomObject]@{ FriendlyName = $d.FriendlyName; DeviceId = $d.DeviceId; MediaType = $d.MediaType; BusType = $d.BusType; Size = $d.Size; SerialNumber = $d.SerialNumber; HealthStatus = $d.HealthStatus; Wear = if ($r) { $r.Wear } else { $null }; Temperature = if ($r) { $r.Temperature } else { $null }; PowerOnHours = if ($r) { $r.PowerOnHours } else { $null }; ReadErrorsTotal = if ($r) { $r.ReadErrorsTotal } else { $null } } }"
             )
             if raw_json:
                 data = json.loads(raw_json)
                 if isinstance(data, dict):
                     data = [data]
 
-                # Try to query reliability counters (wear, temperature, power on hours)
-                rel_map = {}
-                try:
-                    rel_json = run_powershell_json(
-                        "Get-PhysicalDisk | ForEach-Object { $d = $_; $r = $d | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue; if ($r) { [PSCustomObject]@{ DeviceId = $d.DeviceId; Wear = $r.Wear; Temperature = $r.Temperature; PowerOnHours = $r.PowerOnHours; ReadErrorsTotal = $r.ReadErrorsTotal } } } | ConvertTo-Json"
-                    )
-                    if rel_json:
-                        rel_data = json.loads(rel_json)
-                        if isinstance(rel_data, dict):
-                            rel_data = [rel_data]
-                        for r_item in rel_data:
-                            dev_id = str(r_item.get("DeviceId", "")).strip()
-                            if dev_id:
-                                rel_map[dev_id] = r_item
-                except Exception:
-                    pass
-
                 for item in data:
                     disk = PhysicalDisk()
-                    disk.model = item.get("FriendlyName", "Unknown Drive").strip()
-                    disk.media_type = item.get("MediaType", "SSD").strip()
-                    disk.interface_type = item.get("BusType", "NVMe").strip()
-                    disk.serial_number = item.get("SerialNumber", "Unknown").strip()
-                    disk.smart_status = item.get("HealthStatus", "Healthy").strip()
+                    disk.model = str(item.get("FriendlyName") or "Unknown Drive").strip()
+                    disk.media_type = str(item.get("MediaType") or "SSD").strip()
+                    disk.interface_type = str(item.get("BusType") or "NVMe").strip()
+                    disk.serial_number = str(item.get("SerialNumber") or "Unknown").strip()
+                    disk.smart_status = normalize_disk_health_status(item.get("HealthStatus"))
                     sz = item.get("Size")
                     if sz:
                         disk.size_bytes = int(sz)
                         disk.size_formatted = format_bytes(disk.size_bytes)
 
-                    dev_id = str(item.get("DeviceId", "")).strip()
-                    if dev_id in rel_map:
-                        r = rel_map[dev_id]
-                        w = r.get("Wear")
-                        if w is not None and isinstance(w, (int, float)):
-                            disk.wear_percent = float(w)
-                        temp = r.get("Temperature")
-                        if temp is not None and isinstance(temp, (int, float)) and 0 < temp < 120:
-                            disk.temperature_c = float(temp)
-                        poh = r.get("PowerOnHours")
-                        if poh is not None and isinstance(poh, (int, float)):
-                            disk.power_on_hours = int(poh)
+                    w = item.get("Wear")
+                    if w is not None and isinstance(w, (int, float)):
+                        disk.wear_percent = float(w)
+                    temp = item.get("Temperature")
+                    if temp is not None and isinstance(temp, (int, float)) and 0 < temp < 120:
+                        disk.temperature_c = float(temp)
+                    poh = item.get("PowerOnHours")
+                    if poh is not None and isinstance(poh, (int, float)):
+                        disk.power_on_hours = int(poh)
 
                     info.physical_disks.append(disk)
                 if info.physical_disks:
@@ -143,7 +144,7 @@ class StorageScanner(BaseScanner):
                     disk.interface_type = item.get("InterfaceType", "SCSI/SATA").strip()
                     disk.media_type = item.get("MediaType", "Fixed Disk").strip()
                     disk.serial_number = item.get("SerialNumber", "Unknown").strip()
-                    disk.smart_status = item.get("Status", "OK").strip()
+                    disk.smart_status = item.get("Status", "Unknown").strip()
                     sz = item.get("Size")
                     if sz:
                         disk.size_bytes = int(sz)

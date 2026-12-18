@@ -69,6 +69,15 @@ def test_html_reporter(sample_report):
             assert "report-data" in content
 
 
+def test_html_reporter_anonymized(sample_report):
+    reporter = HTMLReporter()
+    html_str = reporter.to_html(sample_report, anonymize=True)
+    assert "DESKTOP-ANONYMIZED" in html_str
+    # Raw hostname should not appear if it differed from default
+    if sample_report.system.hostname and sample_report.system.hostname != "DESKTOP-ANONYMIZED":
+        assert sample_report.system.hostname not in html_str
+
+
 def test_console_reporter(sample_report):
     reporter = ConsoleReporter()
     # Test summary and full renders do not raise
@@ -93,3 +102,19 @@ def test_csv_reporter(sample_report):
             content = f.read()
             assert "Category,Subsystem,Property,Value,Unit_or_Details" in content
             assert str(sample_report.health_score) in content
+
+
+def test_html_reporter_script_tag_xss_sanitization(sample_report):
+    reporter = HTMLReporter()
+    # Inject hostile script breakout string into hostname
+    original_hostname = sample_report.system.hostname
+    try:
+        sample_report.system.hostname = "HOST</script><script>alert('xss')</script>"
+        html_str = reporter.to_html(sample_report, anonymize=False)
+        # Inside the <script id="report-data"> tag, raw '</script>' must never occur
+        data_script_block = html_str.split('<script id="report-data" type="application/json">')[1].split('</script>')[0]
+        assert "</script>" not in data_script_block
+        assert "<\\/script>" in data_script_block or "<\\u002fscript>" in data_script_block
+    finally:
+        sample_report.system.hostname = original_hostname
+

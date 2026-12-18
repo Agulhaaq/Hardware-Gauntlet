@@ -133,7 +133,7 @@ class PhysicalDisk:
     size_bytes: int = 0
     size_formatted: str = ""
     serial_number: str = "Unknown"
-    smart_status: str = "Healthy"
+    smart_status: str = "Unknown"
     wear_percent: Optional[float] = None
     tbw_written_tb: Optional[float] = None
     power_on_hours: Optional[int] = None
@@ -236,6 +236,8 @@ class HardwareReport:
     peripherals: PeripheralInfo
     security: SecurityInfo
     health_score: int = 100
+    health_status: str = ""
+    missing_critical_data: List[str] = field(default_factory=list)
     warnings: List[HealthWarning] = field(default_factory=list)
     scan_duration_seconds: float = 0.0
 

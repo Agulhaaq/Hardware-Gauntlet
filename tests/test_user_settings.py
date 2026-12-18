@@ -3,13 +3,11 @@
 import os
 import json
 import tempfile
-import pytest
 from hwscan.core.user_settings import (
     get_all_settings,
     get_setting,
     set_setting,
     save_all_settings,
-    DEFAULT_SETTINGS,
 )
 
 

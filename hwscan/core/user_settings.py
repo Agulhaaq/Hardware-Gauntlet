@@ -63,35 +63,57 @@ def get_setting(key: str, default: Any = None, config_path: Optional[str] = None
     return settings.get(key, fallback)
 
 
+def _atomic_write_json(filepath: str, data: Dict[str, Any]) -> bool:
+    # Write to sibling temp file first; atomic os.replace guarantees existing config is never truncated if process crashes mid-write
+    tmp_path = f"{filepath}.tmp"
+    try:
+        parent = os.path.dirname(os.path.abspath(filepath))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp_path, filepath)
+        return True
+    except Exception:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
+        return False
+
+
 def set_setting(key: str, value: Any, config_path: Optional[str] = None) -> bool:
     """Persist a preference key-value pair to channel_config.json or memory if ephemeral."""
-    if _EPHEMERAL_MODE:
+    try:
+        from hwscan.core.governance import is_feature_allowed
+        allow_save = is_feature_allowed("allow_settings_disk_save")
+    except Exception:
+        allow_save = False
+
+    if _EPHEMERAL_MODE or not allow_save:
         _EPHEMERAL_STORE[key] = value
         return True
 
     cfg_file = get_config_path(config_path)
-    try:
-        data = get_all_settings(config_path)
-        data[key] = value
-        with open(cfg_file, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-        return True
-    except Exception:
-        return False
+    data = get_all_settings(config_path)
+    data[key] = value
+    return _atomic_write_json(cfg_file, data)
 
 
 def save_all_settings(settings: Dict[str, Any], config_path: Optional[str] = None) -> bool:
     """Persist multiple preference values in a single transaction."""
-    if _EPHEMERAL_MODE:
+    try:
+        from hwscan.core.governance import is_feature_allowed
+        allow_save = is_feature_allowed("allow_settings_disk_save")
+    except Exception:
+        allow_save = False
+
+    if _EPHEMERAL_MODE or not allow_save:
         _EPHEMERAL_STORE.update(settings)
         return True
 
     cfg_file = get_config_path(config_path)
-    try:
-        current = get_all_settings(config_path)
-        current.update(settings)
-        with open(cfg_file, "w", encoding="utf-8") as f:
-            json.dump(current, f, indent=2)
-        return True
-    except Exception:
-        return False
+    current = get_all_settings(config_path)
+    current.update(settings)
+    return _atomic_write_json(cfg_file, current)

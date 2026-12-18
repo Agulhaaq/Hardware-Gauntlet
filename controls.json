@@ -1,0 +1,26 @@
+{
+  "_comments": {
+    "master_kill_switch": "Emergency kill switch: immediately halts all background workers, stress engines, and network listeners (default: false)",
+    "allow_patch_auto_loader": "Load dynamic hot-patches from patches/ directory on startup (default: false)",
+    "allow_crash_auto_dump": "Automatically write crash dumps to disk on unhandled exception (default: false)",
+    "allow_ssd_retrim_dispatch": "Dispatch physical hardware ReTRIM commands during storage health audit (default: false)",
+    "allow_flight_recorder": "Allow background sensor telemetry flight recording thread (default: false)",
+    "allow_stress_engine": "Allow CPU/GPU hardware stress testing engine (default: false)",
+    "allow_thermal_auto_abort": "Automatically abort stress tests if CPU exceeds critical temperature (default: true)",
+    "allow_embedded_web_server": "Allow embedded HTTP server to bind to network port (default: false)",
+    "allow_settings_disk_save": "Allow writing preferences to channel_config.json on disk (default: true)",
+    "allow_single_instance_lock": "Enforce single-instance mutex lock on application launch (default: true)",
+    "require_cleanup_dry_run": "Require system cleanups to run in dry-run preview mode before deleting files (default: true)"
+  },
+  "master_kill_switch": false,
+  "allow_patch_auto_loader": false,
+  "allow_crash_auto_dump": false,
+  "allow_ssd_retrim_dispatch": false,
+  "allow_flight_recorder": false,
+  "allow_stress_engine": false,
+  "allow_thermal_auto_abort": true,
+  "allow_embedded_web_server": false,
+  "allow_settings_disk_save": true,
+  "allow_single_instance_lock": true,
+  "require_cleanup_dry_run": true
+}

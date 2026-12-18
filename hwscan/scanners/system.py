@@ -32,12 +32,17 @@ class SystemScanner(BaseScanner):
         uptime_sec = 0.0
         if psutil:
             try:
-                uptime_sec = time.time() - psutil.boot_time()
+                boot = psutil.boot_time()
+                now = time.time()
+                if boot > 0 and now >= boot:
+                    uptime_sec = now - boot
             except Exception:
                 pass
         
         if uptime_sec <= 0.0:
             uptime_sec = self._fallback_uptime()
+
+        uptime_sec = max(0.0, float(uptime_sec))
 
         info.uptime_seconds = uptime_sec
         info.uptime_formatted = format_uptime(uptime_sec)
@@ -65,7 +70,7 @@ class SystemScanner(BaseScanner):
                 with open("/proc/uptime", "r") as f:
                     return float(f.readline().split()[0])
             else:
-                out = run_command(["uptime"])
+                run_command(["uptime"])
                 return 0.0
         except Exception:
             return 0.0
@@ -80,8 +85,8 @@ class SystemScanner(BaseScanner):
         try:
             # Check registry for UEFI boot
             out = run_command(
-                'powershell.exe -NoProfile -Command "(Get-ItemPropertyValue -Path \'HKLM:\\SYSTEM\\CurrentControlSet\\Control\' -Name PEFirmwareType -ErrorAction SilentlyContinue)"',
-                shell=True
+                ["powershell.exe", "-NoProfile", "-Command", "(Get-ItemPropertyValue -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control' -Name PEFirmwareType -ErrorAction SilentlyContinue)"],
+                shell=False
             )
             val = out.strip()
             if val == "2":
@@ -91,7 +96,7 @@ class SystemScanner(BaseScanner):
             else:
                 info.boot_mode = "UEFI" if os.path.exists(r"C:\Windows\Boot\EFI") else "BIOS"
         except Exception:
-            info.boot_mode = "UEFI"
+            info.boot_mode = "Unknown"
 
     def _scan_linux(self, info: SystemInfo) -> None:
         info.os_name = "Linux"

@@ -1,7 +1,8 @@
 """Unit tests for UI components and theme system in hwscan.gui."""
 
+import sys
 import tkinter as tk
-import pytest
+from unittest.mock import MagicMock, patch
 from PIL import Image
 from hwscan.gui import (
     THEMES,
@@ -14,7 +15,8 @@ from hwscan.gui import (
     BubbleCapsuleStrip,
     HardwareGauntletGUI,
     POWERSHELL_CLEANUP_COMMANDS,
-    execute_powershell_cleanup
+    execute_powershell_cleanup,
+    enable_high_dpi_awareness
 )
 
 
@@ -184,5 +186,64 @@ def test_powershell_cleanup_commands():
 def test_execute_powershell_cleanup():
     code, out, err = execute_powershell_cleanup("Write-Output 'cleanup-test-ok'")
     assert code == 0
-    assert "cleanup-test-ok" in out
+    if sys.platform == "win32":
+        assert "cleanup-test-ok" in out
+    else:
+        assert out == "PowerShell cleanup requires Windows environment."
+
+    with patch("hwscan.gui.sys.platform", "linux"):
+        ncode, nout, nerr = execute_powershell_cleanup("Write-Output 'ignored'")
+        assert (ncode, nout, nerr) == (0, "PowerShell cleanup requires Windows environment.", "")
+
+    fake_proc = MagicMock()
+    fake_proc.returncode = 0
+    fake_proc.communicate.return_value = ("cleanup-test-ok\n", "")
+    fake_startup = MagicMock(dwFlags=0, wShowWindow=1)
+    with (
+        patch("hwscan.gui.sys.platform", "win32"),
+        patch("hwscan.gui.subprocess.STARTUPINFO", return_value=fake_startup, create=True),
+        patch("hwscan.gui.subprocess.STARTF_USESHOWWINDOW", 1, create=True),
+        patch("hwscan.gui.subprocess.CREATE_NO_WINDOW", 0x08000000, create=True),
+        patch("hwscan.gui.subprocess.Popen", return_value=fake_proc) as mock_popen,
+    ):
+        wcode, wout, werr = execute_powershell_cleanup("Write-Output 'cleanup-test-ok'")
+        assert wcode == 0
+        assert "cleanup-test-ok" in wout
+        assert werr == ""
+        mock_popen.assert_called_once()
+        assert fake_startup.wShowWindow == 0
+
+
+def test_enable_high_dpi_awareness():
+    # Calling enable_high_dpi_awareness should not raise exceptions across platforms
+    enable_high_dpi_awareness()
+
+
+def test_resolve_os_tool_command():
+    import sys
+    from hwscan.gui import resolve_os_tool_command
+
+    assert resolve_os_tool_command("taskmgr.exe") == ["taskmgr.exe"]
+    assert resolve_os_tool_command(["perfmon.exe", "/report"]) == ["perfmon.exe", "/report"]
+
+    resolved = resolve_os_tool_command([
+        ["nonexistent_binary_gauntlet_999"],
+        [sys.executable, "--version"],
+    ])
+    assert resolved == [sys.executable, "--version"]
+
+
+def test_gui_theme_fallback_on_invalid_setting(monkeypatch):
+    monkeypatch.setattr("hwscan.gui.get_setting", lambda k, d=None: "corrupt_theme" if k == "theme" else d)
+    app = HardwareGauntletGUI()
+    assert app.current_theme == "dark"
+
+
+def test_platform_uname_fields_are_strings():
+    import platform
+    u = platform.uname()
+    formatted = f"{u.system} {u.release} ({u.machine})"
+    assert isinstance(formatted, str)
+    assert len(formatted) > 3
+
 

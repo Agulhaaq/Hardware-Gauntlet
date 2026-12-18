@@ -3,17 +3,25 @@
 Styled with duotone monochrome aesthetic, SVG radial thermostat dials, and clean pill components.
 """
 
+import os
 import json
 import math
+import html
+from hwscan import __version__, __app_name__
 from hwscan.core.models import HardwareReport
 from hwscan.core.utils import format_bytes, format_hz
 from hwscan.assets_data import LOGO_WHITE_B64
 
 
+def _esc(val: object) -> str:
+    """Safely escape values for HTML rendering."""
+    return html.escape(str(val)) if val is not None else ""
+
+
 class HTMLReporter:
     """Generates a modern, self-contained interactive HTML hardware audit report with radial dials."""
 
-    def _generate_svg_dial(self, score: int, title: str = "HEALTH SCORE") -> str:
+    def _generate_svg_dial(self, score: int, title: str = "HEALTH SCORE", status_label: str = "") -> str:
         ticks = 42
         start_deg = 135.0
         sweep_deg = 270.0
@@ -36,7 +44,7 @@ class HTMLReporter:
             lines_svg.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="{color}" stroke-width="{width}" stroke-linecap="round" />')
 
         ticks_str = "\n            ".join(lines_svg)
-        sub = "OPTIMAL" if score >= 85 else ("ATTENTION" if score >= 70 else "CRITICAL")
+        sub = status_label or ("HEALTHY" if score >= 85 else ("ATTENTION" if score >= 70 else "CRITICAL"))
         return f"""
         <svg width="180" height="180" viewBox="0 0 180 180" class="dial-svg">
             {ticks_str}
@@ -46,21 +54,27 @@ class HTMLReporter:
         </svg>
         """
 
-    def to_html(self, report: HardwareReport) -> str:
+    def to_html(self, report: HardwareReport, anonymize: bool = False) -> str:
+        if anonymize:
+            from hwscan.core.anonymizer import anonymize_report
+            report = anonymize_report(report)
         report_json = json.dumps(report.to_dict(), indent=2, default=str)
+        # Escape </ sequences to prevent premature </script> closing and DOM XSS injection
+        report_json_escaped = report_json.replace("</", "<\\u002f")
         score = report.health_score
-        svg_dial = self._generate_svg_dial(score, "HEALTH SCORE")
+        status_label = getattr(report, "health_status", "")
+        svg_dial = self._generate_svg_dial(score, "HEALTH SCORE", status_label=status_label)
 
         part_rows = ""
         for p in report.storage.partitions:
             bar_color = "#ef4444" if p.percent > 85 else ("#f59e0b" if p.percent > 70 else "#10b981")
             part_rows += f"""
             <tr>
-                <td style="font-weight: 600;">{p.mountpoint}</td>
-                <td><span class="badge badge-gray">{p.fstype}</span></td>
-                <td>{p.total_formatted}</td>
-                <td>{p.used_formatted}</td>
-                <td>{p.free_formatted}</td>
+                <td style="font-weight: 600;">{_esc(p.mountpoint)}</td>
+                <td><span class="badge badge-gray">{_esc(p.fstype)}</span></td>
+                <td>{_esc(p.total_formatted)}</td>
+                <td>{_esc(p.used_formatted)}</td>
+                <td>{_esc(p.free_formatted)}</td>
                 <td>
                     <div class="progress-bar">
                         <div class="progress-fill" style="width: {p.percent}%; background-color: {bar_color};"></div>
@@ -74,25 +88,26 @@ class HTMLReporter:
         for d in report.storage.physical_disks:
             disk_rows += f"""
             <tr>
-                <td style="font-weight: 600;">{d.model}</td>
-                <td><span class="badge badge-gray">{d.media_type}</span></td>
-                <td>{d.interface_type}</td>
-                <td>{d.size_formatted}</td>
-                <td><code>{d.serial_number}</code></td>
-                <td><span class="badge badge-active">{d.smart_status}</span></td>
+                <td style="font-weight: 600;">{_esc(d.model)}</td>
+                <td><span class="badge badge-gray">{_esc(d.media_type)}</span></td>
+                <td>{_esc(d.interface_type)}</td>
+                <td>{_esc(d.size_formatted)}</td>
+                <td><code>{_esc(d.serial_number)}</code></td>
+                <td><span class="badge badge-active">{_esc(d.smart_status)}</span></td>
             </tr>
             """
 
         dimm_rows = ""
         for m in report.memory.modules:
+            speed_str = f"{m.speed_mhz} MHz" if m.speed_mhz and m.speed_mhz > 0 else "N/A"
             dimm_rows += f"""
             <tr>
-                <td style="font-weight: 600;">{m.bank_label}</td>
-                <td>{m.capacity_formatted}</td>
-                <td><span class="badge badge-gray">{m.memory_type}</span></td>
-                <td>{m.speed_mhz} MHz</td>
-                <td>{m.manufacturer}</td>
-                <td><code>{m.part_number}</code></td>
+                <td style="font-weight: 600;">{_esc(m.bank_label)}</td>
+                <td>{_esc(m.capacity_formatted)}</td>
+                <td><span class="badge badge-gray">{_esc(m.memory_type)}</span></td>
+                <td>{_esc(speed_str)}</td>
+                <td>{_esc(m.manufacturer)}</td>
+                <td><code>{_esc(m.part_number)}</code></td>
             </tr>
             """
 
@@ -101,13 +116,13 @@ class HTMLReporter:
             gpu_rows += f"""
             <div class="card gpu-card" style="margin-bottom: 14px;">
                 <div class="card-header">
-                    <h3>🎮 {g.name}</h3>
-                    <span class="badge badge-gray">{g.vendor}</span>
+                    <h3>🎮 {_esc(g.name)}</h3>
+                    <span class="badge badge-gray">{_esc(g.vendor)}</span>
                 </div>
                 <div class="meta-grid">
-                    <div><span class="label">Dedicated VRAM:</span> <span class="val">{g.vram_formatted}</span></div>
-                    <div><span class="label">Driver Version:</span> <span class="val">{g.driver_version}</span></div>
-                    <div><span class="label">Resolution / Refresh:</span> <span class="val">{g.resolution or 'N/A'}</span></div>
+                    <div><span class="label">Dedicated VRAM:</span> <span class="val">{_esc(g.vram_formatted)}</span></div>
+                    <div><span class="label">Driver Version:</span> <span class="val">{_esc(g.driver_version)}</span></div>
+                    <div><span class="label">Resolution / Refresh:</span> <span class="val">{_esc(g.resolution or 'N/A')}</span></div>
                 </div>
             </div>
             """
@@ -118,10 +133,10 @@ class HTMLReporter:
                 w_class = "badge-red" if w.level == "CRITICAL" else ("badge-yellow" if w.level == "WARNING" else "badge-gray")
                 warn_html += f"""
                 <div class="warning-item">
-                    <span class="badge {w_class}">{w.level}</span>
-                    <span class="badge badge-gray">{w.category}</span>
-                    <strong style="margin-left: 8px;">{w.title}</strong>
-                    <p style="margin: 6px 0 0 0; color: var(--text-secondary); font-size: 0.9rem;">{w.description}</p>
+                    <span class="badge {w_class}">{_esc(w.level)}</span>
+                    <span class="badge badge-gray">{_esc(w.category)}</span>
+                    <strong style="margin-left: 8px;">{_esc(w.title)}</strong>
+                    <p style="margin: 6px 0 0 0; color: var(--text-secondary); font-size: 0.9rem;">{_esc(w.description)}</p>
                 </div>
                 """
         else:
@@ -135,11 +150,11 @@ class HTMLReporter:
                 speed = f"{n.speed_mbps} Mbps" if n.speed_mbps > 0 else "Dynamic"
                 net_rows += f"""
                 <tr>
-                    <td style="font-weight: 600;">{n.name}</td>
+                    <td style="font-weight: 600;">{_esc(n.name)}</td>
                     <td>{status_badge}</td>
-                    <td><code>{n.mac_address}</code></td>
-                    <td>{ips}</td>
-                    <td>{speed}</td>
+                    <td><code>{_esc(n.mac_address)}</code></td>
+                    <td>{_esc(ips)}</td>
+                    <td>{_esc(speed)}</td>
                 </tr>
                 """
 
@@ -342,7 +357,7 @@ class HTMLReporter:
                 <img src="data:image/png;base64,{LOGO_WHITE_B64}" class="header-logo" alt="Hardware Gauntlet Logo" />
                 <div class="header-title">
                     <h1>YOUR SYSTEM — HARDWARE GAUNTLET</h1>
-                    <p>Host: <strong>{report.system.hostname}</strong> • Scan Duration: {report.scan_duration_seconds}s • Timestamp: {report.system.timestamp}</p>
+                    <p>Host: <strong>{_esc(report.system.hostname)}</strong> • Scan Duration: {report.scan_duration_seconds}s • Timestamp: {_esc(report.system.timestamp)}</p>
                 </div>
             </div>
             <div class="actions">
@@ -362,12 +377,12 @@ class HTMLReporter:
             <div class="grid-cards">
                 <div class="stat-card">
                     <h4>CARD 02 — Operating System</h4>
-                    <div class="val">{report.system.os_name}</div>
-                    <div class="sub">Kernel: {report.system.kernel} ({report.system.boot_mode})</div>
+                    <div class="val">{_esc(report.system.os_name)}</div>
+                    <div class="sub">Kernel: {_esc(report.system.kernel)} ({_esc(report.system.boot_mode)})</div>
                 </div>
                 <div class="stat-card">
                     <h4>CARD 03 — Processor (CPU)</h4>
-                    <div class="val">{report.cpu.model.split()[0]} {report.cpu.model.split()[1] if len(report.cpu.model.split()) > 1 else ''}</div>
+                    <div class="val">{_esc(report.cpu.model.split()[0])} {_esc(report.cpu.model.split()[1]) if len(report.cpu.model.split()) > 1 else ''}</div>
                     <div class="sub">{report.cpu.physical_cores} Cores / {report.cpu.logical_cores} Threads @ {format_hz(report.cpu.max_clock_mhz)}</div>
                 </div>
                 <div class="stat-card">
@@ -377,8 +392,8 @@ class HTMLReporter:
                 </div>
                 <div class="stat-card">
                     <h4>CARD 05 — Security & Boot</h4>
-                    <div class="val">{'Secure Boot OK' if report.security.secure_boot else 'Secure Boot OFF'}</div>
-                    <div class="sub">TPM: {'Active' if report.security.tpm_present else 'None'} | VT-x/AMD-V: {'Active' if report.security.virtualization_enabled else 'Disabled'}</div>
+                    <div class="val">{'Secure Boot OK' if report.security.secure_boot else ('Secure Boot OFF' if report.security.secure_boot is False else 'Secure Boot Unknown')}</div>
+                    <div class="sub">TPM: {'Active' if report.security.tpm_present else ('None' if report.security.tpm_present is False else 'Unknown')} | VT-x/AMD-V: {'Active' if report.security.virtualization_enabled else ('Disabled' if report.security.virtualization_enabled is False else 'Unknown')}</div>
                 </div>
             </div>
         </div>
@@ -397,14 +412,15 @@ class HTMLReporter:
                 <h3>🧠 PROCESSOR & MOTHERBOARD SPECIFICATIONS —</h3>
             </div>
             <div class="meta-grid">
-                <div><span class="label">CPU Full Model</span><span class="val">{report.cpu.model}</span></div>
-                <div><span class="label">CPU Architecture</span><span class="val">{report.cpu.architecture}</span></div>
+                <div><span class="label">CPU Full Model</span><span class="val">{_esc(report.cpu.model)}</span></div>
+                <div><span class="label">CPU Architecture</span><span class="val">{_esc(report.cpu.architecture)}</span></div>
                 <div><span class="label">Physical / Logical Cores</span><span class="val">{report.cpu.physical_cores} Cores / {report.cpu.logical_cores} Threads</span></div>
-                <div><span class="label">L2 / L3 Cache</span><span class="val">L2: {report.cpu.cache_l2} | L3: {report.cpu.cache_l3}</span></div>
-                <div><span class="label">Motherboard Vendor</span><span class="val">{report.motherboard.manufacturer}</span></div>
-                <div><span class="label">Motherboard Model</span><span class="val">{report.motherboard.product_name}</span></div>
-                <div><span class="label">BIOS Version & Date</span><span class="val">{report.motherboard.bios_version} ({report.motherboard.bios_release_date})</span></div>
-                <div><span class="label">Chassis Form Factor</span><span class="val">{report.motherboard.chassis_type}</span></div>
+                <div><span class="label">CPU Clocks</span><span class="val">Base: {format_hz(report.cpu.base_clock_mhz)} | Max: {format_hz(report.cpu.max_clock_mhz)}</span></div>
+                <div><span class="label">L2 / L3 Cache</span><span class="val">L2: {_esc(report.cpu.cache_l2)} | L3: {_esc(report.cpu.cache_l3)}</span></div>
+                <div><span class="label">Motherboard Vendor</span><span class="val">{_esc(report.motherboard.manufacturer)}</span></div>
+                <div><span class="label">Motherboard Model</span><span class="val">{_esc(report.motherboard.product_name)}</span></div>
+                <div><span class="label">BIOS Version & Date</span><span class="val">{_esc(report.motherboard.bios_version)} ({_esc(report.motherboard.bios_release_date)})</span></div>
+                <div><span class="label">Chassis Form Factor</span><span class="val">{_esc(report.motherboard.chassis_type)}</span></div>
             </div>
         </div>
 
@@ -505,12 +521,12 @@ class HTMLReporter:
         </div>
 
         <footer>
-            Generated by <strong>Hardware Gauntlet v1.0.0</strong> • Pure Local System Hardware Scanner
+            Generated by <strong>{_esc(__app_name__)} v{_esc(__version__)}</strong> • Pure Local System Hardware Scanner
         </footer>
     </div>
 
     <script id="report-data" type="application/json">
-    {report_json}
+    {report_json_escaped}
     </script>
 
     <script>
@@ -541,6 +557,9 @@ class HTMLReporter:
 </body>
 </html>"""
 
-    def write_file(self, report: HardwareReport, filepath: str) -> None:
+    def write_file(self, report: HardwareReport, filepath: str, anonymize: bool = False) -> None:
+        parent = os.path.dirname(os.path.abspath(filepath))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
         with open(filepath, "w", encoding="utf-8") as f:
-            f.write(self.to_html(report))
+            f.write(self.to_html(report, anonymize=anonymize))

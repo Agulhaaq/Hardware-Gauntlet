@@ -1,10 +1,9 @@
 """Memory (RAM & Swap) Scanner for Hardware Gauntlet."""
 
 import os
-import sys
 import platform
 import json
-from typing import List, Dict
+from typing import Dict
 
 try:
     import psutil
@@ -153,6 +152,27 @@ class MemoryScanner(BaseScanner):
             mod.manufacturer = fields.get("Manufacturer", "Unknown")
             mod.part_number = fields.get("Part Number", "Unknown")
             mod.memory_type = fields.get("Type", "DDR")
+            ff = fields.get("Form Factor", "").strip()
+            if ff:
+                mod.form_factor = "SODIMM (Laptop)" if "SODIMM" in ff.upper() else ff
+
+            # Parse module size (e.g. "16 GB", "16384 MB", "8192 MiB")
+            parts = size_str.strip().split()
+            if parts:
+                try:
+                    num = float(parts[0])
+                    unit = parts[1].upper() if len(parts) > 1 else ""
+                    if "GB" in unit or "GIB" in unit:
+                        mod.capacity_bytes = int(num * (1024 ** 3))
+                    elif "MB" in unit or "MIB" in unit:
+                        mod.capacity_bytes = int(num * (1024 ** 2))
+                    elif "KB" in unit or "KIB" in unit:
+                        mod.capacity_bytes = int(num * 1024)
+                    if mod.capacity_bytes > 0:
+                        mod.capacity_formatted = format_bytes(mod.capacity_bytes)
+                except (ValueError, TypeError):
+                    pass
+
             speed_str = fields.get("Speed", "")
             if "MT/s" in speed_str or "MHz" in speed_str:
                 digits = "".join(c for c in speed_str if c.isdigit())

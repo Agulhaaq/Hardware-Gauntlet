@@ -1,10 +1,10 @@
 """CPU Scanner for Hardware Gauntlet."""
 
 import os
-import sys
+import re
 import platform
 import json
-from typing import List
+from typing import Any
 
 try:
     import psutil
@@ -13,7 +13,7 @@ except ImportError:
 
 from hwscan.scanners.base import BaseScanner
 from hwscan.core.models import CPUInfo
-from hwscan.core.utils import run_command, run_powershell_json, format_bytes
+from hwscan.core.utils import run_command, run_powershell_json, format_bytes, parse_wmi_thermal_temperatures
 
 
 class CPUScanner(BaseScanner):
@@ -27,8 +27,12 @@ class CPUScanner(BaseScanner):
         if psutil:
             try:
                 info.current_usage_percent = psutil.cpu_percent(interval=0.1)
-                info.physical_cores = psutil.cpu_count(logical=False) or 1
-                info.logical_cores = psutil.cpu_count(logical=True) or 1
+                phys = psutil.cpu_count(logical=False)
+                if phys:
+                    info.physical_cores = phys
+                logical = psutil.cpu_count(logical=True)
+                if logical:
+                    info.logical_cores = logical
             except Exception:
                 pass
 
@@ -42,18 +46,25 @@ class CPUScanner(BaseScanner):
         else:
             info.model = platform.processor() or "Generic CPU"
 
+        # Final sanity fallbacks: VM/cloud instances without physical topology inherit logical cores
+        if not info.physical_cores or info.physical_cores <= 0:
+            info.physical_cores = info.logical_cores if (info.logical_cores and info.logical_cores > 0) else 1
+        if not info.logical_cores or info.logical_cores <= 0:
+            info.logical_cores = info.physical_cores or 1
+
         return info
 
     def _scan_windows(self, info: CPUInfo) -> None:
         # Fast-path Windows Registry probe (<0.5ms)
         try:
             import winreg
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
-                name, _ = winreg.QueryValueEx(key, "ProcessorNameString")
+            winreg_api: Any = winreg
+            with winreg_api.OpenKey(winreg_api.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
+                name, _ = winreg_api.QueryValueEx(key, "ProcessorNameString")
                 if name and isinstance(name, str) and name.strip():
                     info.model = name.strip()
                 try:
-                    mhz, _ = winreg.QueryValueEx(key, "~MHz")
+                    mhz, _ = winreg_api.QueryValueEx(key, "~MHz")
                     if mhz and isinstance(mhz, (int, float)) and mhz > 0:
                         info.base_clock_mhz = float(mhz)
                         if not info.max_clock_mhz:
@@ -61,13 +72,13 @@ class CPUScanner(BaseScanner):
                 except Exception:
                     pass
                 try:
-                    vendor, _ = winreg.QueryValueEx(key, "VendorIdentifier")
+                    vendor, _ = winreg_api.QueryValueEx(key, "VendorIdentifier")
                     if vendor and isinstance(vendor, str) and vendor.strip():
                         info.vendor = vendor.strip()
                 except Exception:
                     pass
                 try:
-                    ident, _ = winreg.QueryValueEx(key, "Identifier")
+                    ident, _ = winreg_api.QueryValueEx(key, "Identifier")
                     if ident and not info.architecture:
                         info.architecture = str(ident)
                 except Exception:
@@ -90,9 +101,9 @@ class CPUScanner(BaseScanner):
                 wmi_vendor = data.get("Manufacturer", "").strip()
                 if wmi_vendor:
                     info.vendor = wmi_vendor
-                if not info.physical_cores and data.get("NumberOfCores"):
+                if data.get("NumberOfCores"):
                     info.physical_cores = int(data.get("NumberOfCores"))
-                if not info.logical_cores and data.get("NumberOfLogicalProcessors"):
+                if data.get("NumberOfLogicalProcessors"):
                     info.logical_cores = int(data.get("NumberOfLogicalProcessors"))
 
                 speed = data.get("MaxClockSpeed")
@@ -134,11 +145,9 @@ class CPUScanner(BaseScanner):
                      "Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue | Select-Object -ExpandProperty CurrentTemperature"],
                     timeout=3
                 )
-                if out and out.strip().isdigit():
-                    k = int(out.strip())
-                    c = (k - 2732) / 10.0
-                    if 10 < c < 120:
-                        info.temperature_c = round(c, 1)
+                parsed_temp = parse_wmi_thermal_temperatures(out)
+                if parsed_temp is not None:
+                    info.temperature_c = parsed_temp
         except Exception:
             pass
 
@@ -180,12 +189,30 @@ class CPUScanner(BaseScanner):
                                     info.model = v
                                 elif k == "vendor_id" and info.vendor == "Unknown":
                                     info.vendor = v
-                                elif k == "cpu MHz" and info.base_clock_mhz == 0:
-                                    info.base_clock_mhz = float(v)
                                 elif k == "flags" and not info.features:
                                     flags = v.split()
                                     info.features = [f.upper() for f in ["avx", "avx2", "sse4_2", "aes", "vmx", "svm"] if f in flags]
                 except Exception:
+                    pass
+
+        # Set base_clock_mhz only from a real base-frequency source (never current or max frequency).
+        sysfs_base_path = "/sys/devices/system/cpu/cpu0/cpufreq/base_frequency"
+        try:
+            with open(sysfs_base_path, "r", encoding="utf-8", errors="replace") as bf:
+                khz = float(bf.read().strip())
+            if khz > 0:
+                info.base_clock_mhz = round(khz / 1000.0, 2)
+        except Exception:
+            pass
+
+        if info.base_clock_mhz <= 0 and info.model:
+            match = re.search(r"@\s*(\d+(?:\.\d+)?)\s*GHz\b", info.model, re.IGNORECASE)
+            if match:
+                try:
+                    ghz = float(match.group(1))
+                    if ghz > 0:
+                        info.base_clock_mhz = round(ghz * 1000.0, 2)
+                except ValueError:
                     pass
 
         try:
@@ -198,6 +225,23 @@ class CPUScanner(BaseScanner):
                             break
         except Exception:
             pass
+
+        if info.temperature_c is None and os.path.isdir("/sys/class/thermal"):
+            try:
+                for entry in sorted(os.listdir("/sys/class/thermal")):
+                    if not entry.startswith("thermal_zone"):
+                        continue
+                    temp_path = os.path.join("/sys/class/thermal", entry, "temp")
+                    if os.path.isfile(temp_path):
+                        with open(temp_path, "r", encoding="utf-8", errors="replace") as tf:
+                            raw_t = tf.read().strip()
+                        if raw_t.isdigit():
+                            c = int(raw_t) / 1000.0
+                            if 10.0 < c < 120.0:
+                                info.temperature_c = round(c, 1)
+                                break
+            except Exception:
+                pass
 
     def _scan_macos(self, info: CPUInfo) -> None:
         brand = run_command(["sysctl", "-n", "machdep.cpu.brand_string"])

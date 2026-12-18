@@ -4,7 +4,6 @@ import os
 import sys
 import platform
 import subprocess
-import shutil
 from typing import Optional, List, Union
 
 
@@ -12,6 +11,10 @@ def run_command(cmd: Union[str, List[str]], timeout: int = 10, shell: Optional[b
     """Run a system command safely and return standard output as stripped string."""
     if shell is None:
         shell = isinstance(cmd, str)
+
+    cflags = 0
+    if sys.platform == "win32" and hasattr(subprocess, "CREATE_NO_WINDOW"):
+        cflags = subprocess.CREATE_NO_WINDOW
 
     try:
         proc = subprocess.run(
@@ -22,7 +25,8 @@ def run_command(cmd: Union[str, List[str]], timeout: int = 10, shell: Optional[b
             shell=shell,
             timeout=timeout,
             encoding="utf-8",
-            errors="replace"
+            errors="replace",
+            creationflags=cflags,
         )
         return proc.stdout.strip()
     except (subprocess.TimeoutExpired, subprocess.SubprocessError, FileNotFoundError, PermissionError):
@@ -30,11 +34,18 @@ def run_command(cmd: Union[str, List[str]], timeout: int = 10, shell: Optional[b
 
 
 def run_powershell_json(script: str, timeout: int = 15) -> str:
-    """Execute a PowerShell command returning JSON."""
+    """Execute a PowerShell command returning JSON safely without shell invocation."""
     if sys.platform != "win32":
         return ""
-    full_cmd = f"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"{script} | ConvertTo-Json -Depth 4 -Compress\""
-    return run_command(full_cmd, timeout=timeout, shell=True)
+    cmd = [
+        "powershell.exe",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy", "Bypass",
+        "-Command",
+        f"{script} | ConvertTo-Json -Depth 4 -Compress"
+    ]
+    return run_command(cmd, timeout=timeout, shell=False)
 
 
 def format_bytes(bytes_value: Optional[Union[int, float]]) -> str:
@@ -104,3 +115,18 @@ def get_current_os() -> str:
     if p == "linux":
         return "linux"
     return p
+
+
+def parse_wmi_thermal_temperatures(raw_output: str) -> Optional[float]:
+    """Parse one or more ACPI tenths-of-Kelvin WMI lines and return the hottest valid Celsius temperature."""
+    if not raw_output:
+        return None
+    valid_temps: List[float] = []
+    for line in raw_output.splitlines():
+        tok = line.strip()
+        if not tok or not tok.isdigit():
+            continue
+        celsius = (int(tok) - 2732) / 10.0
+        if 10.0 < celsius < 125.0:
+            valid_temps.append(round(celsius, 1))
+    return max(valid_temps) if valid_temps else None

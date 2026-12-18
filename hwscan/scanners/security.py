@@ -1,14 +1,12 @@
 """Hardware Security Scanner (Secure Boot, TPM, Virtualization)."""
 
 import os
-import sys
 import platform
-import json
-from typing import Optional
+from typing import Any
 
 from hwscan.scanners.base import BaseScanner
 from hwscan.core.models import SecurityInfo
-from hwscan.core.utils import run_command, run_powershell_json
+from hwscan.core.utils import run_command
 
 
 class SecurityScanner(BaseScanner):
@@ -31,8 +29,9 @@ class SecurityScanner(BaseScanner):
         # 1. Fast Secure Boot via direct Windows Registry (~0.0001s)
         try:
             import winreg
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\SecureBoot\State") as k:
-                val, _ = winreg.QueryValueEx(k, "UEFISecureBootEnabled")
+            winreg_api: Any = winreg
+            with winreg_api.OpenKey(winreg_api.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\SecureBoot\State") as k:
+                val, _ = winreg_api.QueryValueEx(k, "UEFISecureBootEnabled")
                 info.secure_boot = bool(val == 1)
         except Exception:
             pass
@@ -40,36 +39,61 @@ class SecurityScanner(BaseScanner):
         # 2. Fast TPM detection via Registry (~0.0001s)
         try:
             import winreg
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services\TPM") as k:
+            winreg_api = winreg
+            with winreg_api.OpenKey(winreg_api.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services\TPM\WMI") as k:
+                ready_storage, _ = winreg_api.QueryValueEx(k, "TaskReadyForStorage")
+                try:
+                    fw_ver, _ = winreg_api.QueryValueEx(k, "FirmwareVersionAtLastProvision")
+                except Exception:
+                    fw_ver = None
                 info.tpm_present = True
-                info.tpm_ready = True
-                info.tpm_version = "2.0 (Detected)"
+                info.tpm_ready = bool(ready_storage == 1)
+                info.tpm_version = f"2.0 (FW {fw_ver})" if fw_ver else "2.0 (Detected)"
+        except Exception:
+            try:
+                import winreg
+                winreg_api = winreg
+                with winreg_api.OpenKey(winreg_api.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services\TPM") as k:
+                    info.tpm_present = True
+                    info.tpm_ready = True
+                    info.tpm_version = "2.0 (Detected)"
+            except Exception:
+                pass
+
+        # 3. Virtualization detection via VBS, hypervisor registry, and WMI
+        try:
+            import winreg
+            winreg_api = winreg
+            with winreg_api.OpenKey(winreg_api.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\DeviceGuard") as k:
+                vbs, _ = winreg_api.QueryValueEx(k, "EnableVirtualizationBasedSecurity")
+                if vbs == 1:
+                    info.virtualization_enabled = True
         except Exception:
             pass
 
-        # 3. Virtualization detection via CPU features & hypervisor registry
-        try:
-            import winreg
-            # Check hypervisor present flag or processor features
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization") as k:
-                info.virtualization_enabled = True
-        except Exception:
-            pass
+        if info.virtualization_enabled is None:
+            try:
+                import winreg
+                winreg_api = winreg
+                with winreg_api.OpenKey(winreg_api.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization") as k:
+                    info.virtualization_enabled = True
+            except Exception:
+                pass
 
         if info.virtualization_enabled is None:
             # Fallback fast powershell query with short timeout (max 2s)
             try:
                 virt = run_command(
-                    "powershell.exe -NoProfile -Command \"(Get-CimInstance Win32_Processor | Select-Object -First 1).VirtualizationFirmwareEnabled\"",
+                    ["powershell.exe", "-NoProfile", "-Command", "(Get-CimInstance Win32_Processor | Select-Object -First 1).VirtualizationFirmwareEnabled"],
                     timeout=2,
-                    shell=True
+                    shell=False
                 ).strip()
                 if virt.lower() == "true":
                     info.virtualization_enabled = True
                 elif virt.lower() == "false":
                     info.virtualization_enabled = False
             except Exception:
-                info.virtualization_enabled = True
+                info.virtualization_enabled = None
 
     def _scan_linux(self, info: SecurityInfo) -> None:
         mok = run_command(["mokutil", "--sb-state"])
@@ -83,6 +107,7 @@ class SecurityScanner(BaseScanner):
                 try:
                     with open(sb_file, "rb") as f:
                         data = f.read()
+                        # UEFI efivars payload header stores 4-byte attribute flags; byte index 4 contains the 1-byte boolean state
                         info.secure_boot = bool(len(data) >= 5 and data[4] == 1)
                 except Exception:
                     pass
@@ -95,7 +120,7 @@ class SecurityScanner(BaseScanner):
                     with open("/sys/class/tpm/tpm0/tpm_version_major", "r") as f:
                         info.tpm_version = f"{f.read().strip()}.0"
                 except Exception:
-                    info.tpm_version = "2.0"
+                    info.tpm_version = "Unknown"
 
         cpuinfo = run_command(["grep", "-E", "(vmx|svm)", "/proc/cpuinfo"])
         info.virtualization_enabled = bool(cpuinfo)

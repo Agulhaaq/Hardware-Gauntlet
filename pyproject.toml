@@ -4,16 +4,19 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hwscan"
-version = "1.0.0"
+version = "1.1.0rc1"
 authors = [
   { name="Hardware Gauntlet Contributors" },
 ]
-description = "Universal Cross-Platform Hardware Scanner & Diagnostic Suite for Windows, macOS, and Linux"
+description = "Universal Cross-Platform Hardware Scanner & Diagnostic Suite for Windows and Linux"
 readme = "README.md"
-requires-python = ">=3.8"
+license = "MIT"
+requires-python = ">=3.11"
 classifiers = [
     "Programming Language :: Python :: 3",
-    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Operating System :: OS Independent",
     "Environment :: Console",
     "Topic :: System :: Hardware",
@@ -22,7 +25,14 @@ classifiers = [
 dependencies = [
     "psutil>=5.9.0",
     "rich>=13.0.0",
-    "Pillow>=10.0.0",
+    "Pillow>=13.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0.0",
+    "pyinstaller>=6.0.0",
+    "pip-audit>=2.7.0",
 ]
 
 [project.scripts]
@@ -31,3 +41,16 @@ hwscan = "hwscan.cli:main"
 [project.urls]
 "Homepage" = "https://github.com/Agulhaaq/Hardware-Gauntlet"
 "Bug Tracker" = "https://github.com/Agulhaaq/Hardware-Gauntlet/issues"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["hwscan*"]
+
+[tool.setuptools.package-data]
+hwscan = ["locales/*.json"]
+
+[tool.mypy]
+python_version = "3.11"
+
+[tool.ruff]
+target-version = "py311"

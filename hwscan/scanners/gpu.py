@@ -1,10 +1,7 @@
 """Graphics (GPU) & Display Scanner for Hardware Gauntlet."""
 
-import os
-import sys
 import platform
 import json
-from typing import List
 
 from hwscan.scanners.base import BaseScanner
 from hwscan.core.models import GPUInfo, GPUDevice
@@ -90,7 +87,8 @@ class GPUScanner(BaseScanner):
     def _enhance_with_nvidia_smi(self, info: GPUInfo) -> None:
         """Query nvidia-smi to obtain exact hardware VRAM if 32-bit WMI truncated it."""
         try:
-            out = run_command("nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader,nounits", shell=True)
+            cmd = ["nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader,nounits"]
+            out = run_command(cmd, shell=False)
             if not out:
                 return
             for line in out.splitlines():

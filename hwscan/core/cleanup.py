@@ -8,21 +8,68 @@ Supports deep hardware-aligned maintenance across Windows, Linux, and macOS:
 """
 
 import os
-import sys
 import gc
 import time
-import shutil
 import tempfile
 import subprocess
-from typing import Dict, Any, Callable, Optional, List, Tuple
+from typing import Dict, Any, Callable, Optional, Tuple
 
 import psutil
 
-from hwscan.core.utils import format_bytes, get_current_os, run_command, is_admin
+from hwscan.core.utils import format_bytes, get_current_os, is_admin
 
 
-def _safe_remove_dir_contents(folder_path: str, max_depth: int = 4) -> Tuple[int, int, int]:
-    """Recursively delete unlocked contents of a folder.
+def resolve_cleanup_execution(dry_run: Optional[bool] = None) -> Tuple[bool, Optional[str]]:
+    """Resolve effective dry-run setting and verify cleanup is not blocked by kill switch.
+
+    Returns (effective_dry_run, block_reason). When the Master Kill Switch is active
+    or governance verification errors, cleanup is blocked completely even if
+    dry_run=False was explicitly passed. When dry_run is None, unreadable or failing
+    governance config enforces dry_run=True.
+    """
+    try:
+        from hwscan.core.governance import is_feature_allowed, is_kill_switch_active
+        if is_kill_switch_active():
+            return True, "Master Kill Switch is active — all cleanup actions are blocked."
+    except Exception as ex:
+        return True, f"Governance check error ({ex}) — blocking cleanup fail-safe."
+
+    if dry_run is not None:
+        return bool(dry_run), None
+
+    try:
+        return bool(is_feature_allowed("require_cleanup_dry_run")), None
+    except Exception:
+        return True, None
+
+
+def _blocked_cleanup_response(category: str, reason: str, **extra: Any) -> Dict[str, Any]:
+    """Build a uniform blocked cleanup response dictionary."""
+    resp: Dict[str, Any] = {
+        "category": category,
+        "dry_run": True,
+        "blocked": True,
+        "status": "blocked_by_kill_switch",
+        "reason": reason,
+        "success": False,
+    }
+    resp.update(extra)
+    return resp
+
+
+def _run_powershell(script: str, timeout: int = 15) -> subprocess.CompletedProcess:
+    """Execute a non-interactive PowerShell command with window suppressed."""
+    return subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+        capture_output=True,
+        text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        timeout=timeout
+    )
+
+
+def _safe_remove_dir_contents(folder_path: str, max_depth: int = 4, dry_run: bool = False) -> Tuple[int, int, int]:
+    """Recursively delete unlocked contents of a folder, or preview in dry-run mode.
     
     Returns (bytes_freed, files_removed, dirs_removed).
     Silently skips in-use, locked, or permission-denied items.
@@ -31,6 +78,7 @@ def _safe_remove_dir_contents(folder_path: str, max_depth: int = 4) -> Tuple[int
     files_removed = 0
     dirs_removed = 0
 
+    folder_path = os.path.normpath(folder_path)
     if not os.path.exists(folder_path) or not os.path.isdir(folder_path):
         return 0, 0, 0
 
@@ -47,7 +95,8 @@ def _safe_remove_dir_contents(folder_path: str, max_depth: int = 4) -> Tuple[int
                     sz = os.path.getsize(fp)
                 else:
                     sz = 0
-                os.remove(fp)
+                if not dry_run:
+                    os.remove(fp)
                 bytes_freed += sz
                 files_removed += 1
             except (PermissionError, FileNotFoundError, OSError):
@@ -56,7 +105,8 @@ def _safe_remove_dir_contents(folder_path: str, max_depth: int = 4) -> Tuple[int
         for d in dirs:
             dp = os.path.join(root, d)
             try:
-                os.rmdir(dp)
+                if not dry_run:
+                    os.rmdir(dp)
                 dirs_removed += 1
             except (PermissionError, FileNotFoundError, OSError):
                 pass
@@ -64,14 +114,28 @@ def _safe_remove_dir_contents(folder_path: str, max_depth: int = 4) -> Tuple[int
     return bytes_freed, files_removed, dirs_removed
 
 
-def clean_storage(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
+def clean_storage(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optional[bool] = None) -> Dict[str, Any]:
     """Execute multi-tier storage purge across Windows, Linux, and macOS."""
     def log(msg: str):
         if log_fn:
             log_fn(msg)
 
+    dry_run, block_reason = resolve_cleanup_execution(dry_run)
+    if block_reason:
+        log(f"[BLOCKED] {block_reason}")
+        return _blocked_cleanup_response(
+            "storage",
+            block_reason,
+            freed_bytes=0,
+            freed_str="0 B",
+            files_removed=0,
+            files_scanned=0,
+            directories_pruned=0,
+        )
+
     os_type = get_current_os()
-    log(f"Starting Storage Optimization [{os_type.upper()}]...")
+    mode_tag = "[DRY-RUN PREVIEW]" if dry_run else "[ACTIVE PURGE]"
+    log(f"Starting Storage Optimization {mode_tag} [{os_type.upper()}]...")
 
     total_bytes = 0
     total_files = 0
@@ -79,124 +143,132 @@ def clean_storage(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, A
 
     # 1. User Temporary Files (All platforms)
     user_temp = tempfile.gettempdir()
-    log(f"Purging user temporary directory: {user_temp}")
-    b, f, d = _safe_remove_dir_contents(user_temp)
-    total_bytes += b
-    total_files += f
-    total_dirs += d
+    log(f"Inspecting user temporary directory: {user_temp}")
+    bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(user_temp, dry_run=dry_run)
+    total_bytes += bytes_freed
+    total_files += files_removed
+    total_dirs += dirs_removed
 
     # 2. Platform-Specific Storage Targets
     if os_type == "windows":
         # Windows System Temp
         win_temp = "C:\\Windows\\Temp"
         if os.path.exists(win_temp):
-            log(f"Purging Windows system temp cache: {win_temp}")
-            b, f, d = _safe_remove_dir_contents(win_temp)
-            total_bytes += b
-            total_files += f
-            total_dirs += d
+            log(f"Inspecting Windows system temp cache: {win_temp}")
+            bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(win_temp, dry_run=dry_run)
+            total_bytes += bytes_freed
+            total_files += files_removed
+            total_dirs += dirs_removed
 
         # Windows Update Download Cache
         wu_cache = "C:\\Windows\\SoftwareDistribution\\Download"
         if os.path.exists(wu_cache):
-            log("Purging Windows Update distribution cache...")
-            b, f, d = _safe_remove_dir_contents(wu_cache)
-            total_bytes += b
-            total_files += f
-            total_dirs += d
+            log("Inspecting Windows Update distribution cache...")
+            bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(wu_cache, dry_run=dry_run)
+            total_bytes += bytes_freed
+            total_files += files_removed
+            total_dirs += dirs_removed
 
         # Crash Dumps
         local_app = os.environ.get("LOCALAPPDATA", "")
         if local_app:
             dumps_dir = os.path.join(local_app, "CrashDumps")
             if os.path.exists(dumps_dir):
-                log("Purging application crash dumps...")
-                b, f, d = _safe_remove_dir_contents(dumps_dir)
-                total_bytes += b
-                total_files += f
-                total_dirs += d
+                log("Inspecting application crash dumps...")
+                bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(dumps_dir, dry_run=dry_run)
+                total_bytes += bytes_freed
+                total_files += files_removed
+                total_dirs += dirs_removed
 
             d3d_cache = os.path.join(local_app, "D3DSCache")
             if os.path.exists(d3d_cache):
-                log("Purging DirectX shader cache (D3DSCache)...")
-                b, f, d = _safe_remove_dir_contents(d3d_cache)
-                total_bytes += b
-                total_files += f
-                total_dirs += d
+                log("Inspecting DirectX shader cache (D3DSCache)...")
+                bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(d3d_cache, dry_run=dry_run)
+                total_bytes += bytes_freed
+                total_files += files_removed
+                total_dirs += dirs_removed
 
             user_wer = os.path.join(local_app, "Microsoft", "Windows", "WER")
             if os.path.exists(user_wer):
-                log("Purging user Windows Error Reporting queues...")
-                b, f, d = _safe_remove_dir_contents(user_wer)
-                total_bytes += b
-                total_files += f
-                total_dirs += d
+                log("Inspecting user Windows Error Reporting queues...")
+                bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(user_wer, dry_run=dry_run)
+                total_bytes += bytes_freed
+                total_files += files_removed
+                total_dirs += dirs_removed
 
         prog_data = os.environ.get("ProgramData", "C:\\ProgramData")
         sys_wer = os.path.join(prog_data, "Microsoft", "Windows", "WER")
         if os.path.exists(sys_wer):
-            log("Purging system Windows Error Reporting archive...")
-            b, f, d = _safe_remove_dir_contents(sys_wer)
-            total_bytes += b
-            total_files += f
-            total_dirs += d
+            log("Inspecting system Windows Error Reporting archive...")
+            bytes_freed, files_removed, dirs_removed = _safe_remove_dir_contents(sys_wer, dry_run=dry_run)
+            total_bytes += bytes_freed
+            total_files += files_removed
+            total_dirs += dirs_removed
 
         # Empty Recycle Bin
-        log("Emptying Windows Recycle Bin across all mounted volumes...")
-        try:
-            ps_bin = "Clear-RecycleBin -Force -ErrorAction SilentlyContinue"
-            subprocess.run(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps_bin],
-                capture_output=True,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                timeout=15
-            )
-        except Exception:
-            pass
+        if not dry_run:
+            log("Emptying Windows Recycle Bin across all mounted volumes...")
+            try:
+                _run_powershell("Clear-RecycleBin -Force -ErrorAction SilentlyContinue", timeout=15)
+            except Exception:
+                pass
+        else:
+            log("[DRY-RUN] Recycle bin purge skipped in preview mode.")
 
     elif os_type == "linux":
         # Linux /tmp and /var/tmp
         for tmp_dir in ["/tmp", "/var/tmp"]:
             if os.path.exists(tmp_dir):
                 log(f"Scanning and cleaning accessible files in {tmp_dir}...")
-                b, f, d = _safe_remove_dir_contents(tmp_dir)
+                b, f, d = _safe_remove_dir_contents(tmp_dir, dry_run=dry_run)
                 total_bytes += b
                 total_files += f
                 total_dirs += d
 
-        # User Cache (~/.cache)
-        user_cache = os.path.expanduser("~/.cache")
-        if os.path.exists(user_cache):
-            log("Purging user application cache (~/.cache)...")
-            b, f, d = _safe_remove_dir_contents(user_cache)
-            total_bytes += b
-            total_files += f
-            total_dirs += d
+        # User Application Caches (targeted safe directories)
+        linux_cache_dirs = [
+            os.path.expanduser("~/.cache/pip"),
+            os.path.expanduser("~/.cache/thumbnails"),
+            os.path.expanduser("~/.cache/mesa_shader_cache"),
+            os.path.expanduser("~/.cache/fontconfig"),
+        ]
+        for cdir in linux_cache_dirs:
+            if os.path.exists(cdir):
+                log(f"Purging safe application cache: {cdir}...")
+                b, f, d = _safe_remove_dir_contents(cdir, dry_run=dry_run)
+                total_bytes += b
+                total_files += f
+                total_dirs += d
 
         # Linux Trash
         trash_dir = os.path.expanduser("~/.local/share/Trash")
         if os.path.exists(trash_dir):
             log("Emptying user Trash (~/.local/share/Trash)...")
-            b, f, d = _safe_remove_dir_contents(trash_dir)
+            b, f, d = _safe_remove_dir_contents(trash_dir, dry_run=dry_run)
             total_bytes += b
             total_files += f
             total_dirs += d
 
     elif os_type == "macos":
-        # macOS User Caches
-        mac_cache = os.path.expanduser("~/Library/Caches")
-        if os.path.exists(mac_cache):
-            log("Purging macOS user application caches (~/Library/Caches)...")
-            b, f, d = _safe_remove_dir_contents(mac_cache)
-            total_bytes += b
-            total_files += f
-            total_dirs += d
+        # macOS User Caches (targeted safe directories)
+        mac_cache_dirs = [
+            os.path.expanduser("~/Library/Caches/pip"),
+            os.path.expanduser("~/Library/Caches/com.apple.coresymbolicationd"),
+            os.path.expanduser("~/Library/Caches/Quick Look"),
+        ]
+        for cdir in mac_cache_dirs:
+            if os.path.exists(cdir):
+                log(f"Purging safe application cache: {cdir}...")
+                b, f, d = _safe_remove_dir_contents(cdir, dry_run=dry_run)
+                total_bytes += b
+                total_files += f
+                total_dirs += d
 
         # macOS User Trash
         mac_trash = os.path.expanduser("~/.Trash")
         if os.path.exists(mac_trash):
             log("Emptying macOS Trash (~/.Trash)...")
-            b, f, d = _safe_remove_dir_contents(mac_trash)
+            b, f, d = _safe_remove_dir_contents(mac_trash, dry_run=dry_run)
             total_bytes += b
             total_files += f
             total_dirs += d
@@ -204,34 +276,71 @@ def clean_storage(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, A
         # macOS Temporary items
         for p in ["/tmp", os.path.expanduser("~/Library/Logs")]:
             if os.path.exists(p):
-                b, f, d = _safe_remove_dir_contents(p)
+                b, f, d = _safe_remove_dir_contents(p, dry_run=dry_run)
                 total_bytes += b
                 total_files += f
                 total_dirs += d
 
     freed_str = format_bytes(total_bytes)
-    log(f"✓ Storage Optimization Complete: Freed {freed_str} ({total_files} files, {total_dirs} folders purged).")
+    action_label = "Would free" if dry_run else "Freed"
+    log(f"✓ Storage Optimization Complete ({'Dry Run Preview' if dry_run else 'Purged'}): {action_label} {freed_str} ({total_files} files, {total_dirs} folders).")
     return {
         "category": "storage",
+        "dry_run": dry_run,
         "freed_bytes": total_bytes,
         "freed_str": freed_str,
-        "files_removed": total_files,
-        "directories_pruned": total_dirs,
+        "files_removed": 0 if dry_run else total_files,
+        "files_scanned": total_files,
+        "directories_pruned": 0 if dry_run else total_dirs,
         "success": True
     }
 
 
-def clean_ram(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
+def clean_ram(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optional[bool] = None) -> Dict[str, Any]:
     """Execute working-set memory reclamation and standby cache trim."""
     def log(msg: str):
         if log_fn:
             log_fn(msg)
 
+    effective_dry_run, block_reason = resolve_cleanup_execution(dry_run)
+    if block_reason:
+        log(f"[BLOCKED] {block_reason}")
+        return _blocked_cleanup_response(
+            "ram",
+            block_reason,
+            before_used=0,
+            after_used=0,
+            reclaimed_bytes=0,
+            reclaimed_str="0 B",
+            processes_trimmed=0,
+        )
+
     os_type = get_current_os()
-    log(f"Starting RAM & Working Set Optimization [{os_type.upper()}]...")
+    mode_tag = "[DRY-RUN PREVIEW]" if effective_dry_run else "[ACTIVE PURGE]"
+    log(f"Starting RAM & Working Set Optimization {mode_tag} [{os_type.upper()}]...")
 
     mem_before = psutil.virtual_memory().used
     procs_trimmed = 0
+
+    if effective_dry_run:
+        if os_type == "windows":
+            log("[DRY-RUN PREVIEW] Would run Python GC, trim idle process working sets via Win32 EmptyWorkingSet, and trigger CLR GC release.")
+        elif os_type == "linux":
+            drop_note = " and write '3' to /proc/sys/vm/drop_caches" if is_admin() else ""
+            log(f"[DRY-RUN PREVIEW] Would flush dirty filesystem buffers (sync){drop_note}.")
+        elif os_type == "macos":
+            log("[DRY-RUN PREVIEW] Would flush dirty filesystem buffers (sync) and run macOS purge command.")
+        log("✓ RAM Optimization Complete (Dry Run Preview): No working sets trimmed or caches dropped.")
+        return {
+            "category": "ram",
+            "dry_run": True,
+            "before_used": mem_before,
+            "after_used": mem_before,
+            "reclaimed_bytes": 0,
+            "reclaimed_str": "0 B",
+            "processes_trimmed": 0,
+            "success": True,
+        }
 
     # 1. Python runtime GC collection
     gc.collect()
@@ -242,12 +351,14 @@ def clean_ram(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
         log("Trimming idle process working sets via Windows memory manager...")
         try:
             import ctypes
-            kernel32 = ctypes.windll.kernel32
-            psapi = ctypes.windll.psapi
+            ctypes_api: Any = ctypes
+            kernel32 = ctypes_api.windll.kernel32
+            psapi = ctypes_api.windll.psapi
             PROCESS_SET_QUOTA = 0x0100
             PROCESS_QUERY_INFORMATION = 0x0400
             flags = PROCESS_SET_QUOTA | PROCESS_QUERY_INFORMATION
 
+            # Win32 EmptyWorkingSet removes as many pages as possible from the working set of the specified process
             for p in psutil.process_iter(['pid']):
                 try:
                     h = kernel32.OpenProcess(flags, False, p.pid)
@@ -262,13 +373,7 @@ def clean_ram(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
 
         # PowerShell GC release
         try:
-            ps_gc = "[System.GC]::Collect(); [System.GC]::WaitForPendingFinalizers()"
-            subprocess.run(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps_gc],
-                capture_output=True,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                timeout=10
-            )
+            _run_powershell("[System.GC]::Collect(); [System.GC]::WaitForPendingFinalizers()", timeout=10)
         except Exception:
             pass
 
@@ -280,7 +385,7 @@ def clean_ram(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
         except Exception:
             pass
 
-        # If running as root, drop kernel page caches
+        # If running as root, drop kernel page caches (3 = pagecache, dentries, and inodes)
         if is_admin():
             log("Dropping kernel pagecache, dentries, and inodes (/proc/sys/vm/drop_caches)...")
             try:
@@ -317,6 +422,7 @@ def clean_ram(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
     log(f"✓ RAM Optimization Complete: Reclaimed {reclaimed_str} (Trimmed {procs_trimmed} process working sets).")
     return {
         "category": "ram",
+        "dry_run": False,
         "before_used": mem_before,
         "after_used": mem_after,
         "reclaimed_bytes": reclaimed,
@@ -326,17 +432,31 @@ def clean_ram(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
     }
 
 
-def clean_cpu(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
+def clean_cpu(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optional[bool] = None) -> Dict[str, Any]:
     """Scan and resolve hung threads, reap zombie processes, and optimize scheduler queues."""
     def log(msg: str):
         if log_fn:
             log_fn(msg)
 
+    effective_dry_run, block_reason = resolve_cleanup_execution(dry_run)
+    if block_reason:
+        log(f"[BLOCKED] {block_reason}")
+        return _blocked_cleanup_response(
+            "cpu",
+            block_reason,
+            processes_scanned=0,
+            zombies_reaped=0,
+            tasks_optimized=0,
+        )
+
     os_type = get_current_os()
-    log(f"Starting CPU Scheduling & Process Optimization [{os_type.upper()}]...")
+    mode_tag = "[DRY-RUN PREVIEW]" if effective_dry_run else "[ACTIVE PURGE]"
+    log(f"Starting CPU Scheduling & Process Optimization {mode_tag} [{os_type.upper()}]...")
 
     scanned = 0
+    zombies_detected = 0
     zombies_reaped = 0
+    stopped_detected = 0
     tasks_optimized = 0
 
     for p in psutil.process_iter(['pid', 'name', 'status']):
@@ -344,18 +464,37 @@ def clean_cpu(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
             scanned += 1
             st = p.info.get('status')
             if st in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD):
-                # Attempt to reap zombie child if applicable
-                try:
-                    if hasattr(os, "waitpid"):
-                        os.waitpid(p.pid, os.WNOHANG)
-                    p.terminate()
-                    zombies_reaped += 1
-                except Exception:
-                    pass
+                zombies_detected += 1
+                if not effective_dry_run:
+                    # Attempt to reap zombie child if applicable
+                    try:
+                        if hasattr(os, "waitpid"):
+                            os.waitpid(p.pid, getattr(os, "WNOHANG", 1))
+                        p.terminate()
+                        zombies_reaped += 1
+                    except Exception:
+                        pass
             elif st == psutil.STATUS_STOPPED:
-                tasks_optimized += 1
+                stopped_detected += 1
+                if not effective_dry_run:
+                    tasks_optimized += 1
         except Exception:
             pass
+
+    if effective_dry_run:
+        log(
+            f"[DRY-RUN PREVIEW] Scanned {scanned} processes ({zombies_detected} zombie/dead, "
+            f"{stopped_detected} stopped); would reap {zombies_detected} defunct process(es) and yield CPU scheduler queues."
+        )
+        return {
+            "category": "cpu",
+            "dry_run": True,
+            "processes_scanned": scanned,
+            "zombies_detected": zombies_detected,
+            "zombies_reaped": 0,
+            "tasks_optimized": 0,
+            "success": True,
+        }
 
     # Yield thread scheduler and stabilize thread priority queue
     if hasattr(os, "sched_yield"):
@@ -366,13 +505,7 @@ def clean_cpu(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
 
     if os_type == "windows":
         try:
-            ps_cpu = "[System.Threading.Thread]::Yield(); [System.GC]::Collect()"
-            subprocess.run(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps_cpu],
-                capture_output=True,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                timeout=10
-            )
+            _run_powershell("[System.Threading.Thread]::Yield(); [System.GC]::Collect()", timeout=10)
             tasks_optimized += 1
         except Exception:
             pass
@@ -380,6 +513,7 @@ def clean_cpu(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
     log(f"✓ CPU Optimization Complete: Scanned {scanned} processes, reaped {zombies_reaped} zombies, balanced scheduler queues.")
     return {
         "category": "cpu",
+        "dry_run": False,
         "processes_scanned": scanned,
         "zombies_reaped": zombies_reaped,
         "tasks_optimized": tasks_optimized,
@@ -387,25 +521,39 @@ def clean_cpu(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
     }
 
 
-def clean_network_cache(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
+def clean_network_cache(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optional[bool] = None) -> Dict[str, Any]:
     """Flush operating system DNS resolver caches and network sockets."""
     def log(msg: str):
         if log_fn:
             log_fn(msg)
 
+    effective_dry_run, block_reason = resolve_cleanup_execution(dry_run)
+    if block_reason:
+        log(f"[BLOCKED] {block_reason}")
+        return _blocked_cleanup_response("network", block_reason, dns_flushed=False)
+
     os_type = get_current_os()
-    log(f"Starting Network & DNS Resolver Flush [{os_type.upper()}]...")
+    mode_tag = "[DRY-RUN PREVIEW]" if effective_dry_run else "[ACTIVE PURGE]"
+    log(f"Starting Network & DNS Resolver Flush {mode_tag} [{os_type.upper()}]...")
+
+    if effective_dry_run:
+        if os_type == "windows":
+            log("[DRY-RUN PREVIEW] Would flush Windows DNS resolver cache (Clear-DnsClientCache / ipconfig /flushdns).")
+        elif os_type == "linux":
+            log("[DRY-RUN PREVIEW] Would flush Linux DNS resolver cache (resolvectl flush-caches / systemd-resolve --flush-caches).")
+        elif os_type == "macos":
+            log("[DRY-RUN PREVIEW] Would flush macOS DNS cache (dscacheutil -flushcache; killall -HUP mDNSResponder).")
+        log("✓ Network Cache Flush Complete (Dry Run Preview): No resolver caches modified.")
+        return {
+            "category": "network",
+            "dry_run": True,
+            "dns_flushed": False,
+            "success": True,
+        }
 
     if os_type == "windows":
-        ps_net = "Clear-DnsClientCache -ErrorAction SilentlyContinue; ipconfig /flushdns"
         try:
-            proc = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps_net],
-                capture_output=True,
-                text=True,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                timeout=15
-            )
+            proc = _run_powershell("Clear-DnsClientCache -ErrorAction SilentlyContinue; ipconfig /flushdns", timeout=15)
             if proc.stdout:
                 for line in proc.stdout.strip().splitlines():
                     if line.strip():
@@ -440,45 +588,63 @@ def clean_network_cache(log_fn: Optional[Callable[[str], None]] = None) -> Dict[
     log("✓ Network Cache Flush Complete: DNS resolver and active socket cache refreshed.")
     return {
         "category": "network",
+        "dry_run": False,
         "dns_flushed": True,
         "success": True
     }
 
 
-def run_full_system_cleanup(log_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
+def run_full_system_cleanup(log_fn: Optional[Callable[[str], None]] = None, dry_run: Optional[bool] = None) -> Dict[str, Any]:
     """Run comprehensive end-to-end multi-tier system cleanup (Storage + RAM + CPU + Network)."""
     def log(msg: str):
         if log_fn:
             log_fn(msg)
 
+    dry_run, block_reason = resolve_cleanup_execution(dry_run)
     os_type = get_current_os()
+    if block_reason:
+        log(f"[BLOCKED] {block_reason}")
+        return _blocked_cleanup_response(
+            "full_cleanup",
+            block_reason,
+            os=os_type,
+            storage=_blocked_cleanup_response("storage", block_reason, freed_bytes=0, freed_str="0 B", files_removed=0, files_scanned=0, directories_pruned=0),
+            ram=_blocked_cleanup_response("ram", block_reason, before_used=0, after_used=0, reclaimed_bytes=0, reclaimed_str="0 B", processes_trimmed=0),
+            cpu=_blocked_cleanup_response("cpu", block_reason, processes_scanned=0, zombies_reaped=0, tasks_optimized=0),
+            network=_blocked_cleanup_response("network", block_reason, dns_flushed=False),
+        )
+    mode_tag = "[DRY-RUN PREVIEW]" if dry_run else "[ACTIVE PURGE]"
     log("=" * 60)
-    log(f"=== COMMENCING FULL SYSTEM OPTIMIZATION PIPELINE [{os_type.upper()}] ===")
+    log(f"=== COMMENCING FULL SYSTEM OPTIMIZATION PIPELINE {mode_tag} [{os_type.upper()}] ===")
     log("=" * 60)
 
     # 1. Storage
     log("[Stage 1/4] Executing Storage & Cache Purge...")
-    res_storage = clean_storage(log_fn=log)
+    res_storage = clean_storage(log_fn=log, dry_run=dry_run)
 
     # 2. RAM
     log("[Stage 2/4] Executing RAM & Working Set Memory Reclamation...")
-    res_ram = clean_ram(log_fn=log)
+    res_ram = clean_ram(log_fn=log, dry_run=dry_run)
 
     # 3. CPU
     log("[Stage 3/4] Executing CPU Scheduler & Process Queue Optimization...")
-    res_cpu = clean_cpu(log_fn=log)
+    res_cpu = clean_cpu(log_fn=log, dry_run=dry_run)
 
     # 4. Network
     log("[Stage 4/4] Executing DNS Resolver & Socket Cache Flush...")
-    res_net = clean_network_cache(log_fn=log)
+    res_net = clean_network_cache(log_fn=log, dry_run=dry_run)
 
     log("=" * 60)
-    log(f"=== FULL SYSTEM OPTIMIZATION COMPLETE ===")
-    log(f"Summary: Freed {res_storage['freed_str']} storage | Reclaimed {res_ram['reclaimed_str']} RAM | Scanned {res_cpu['processes_scanned']} tasks.")
+    log(f"=== FULL SYSTEM OPTIMIZATION COMPLETE {mode_tag} ===")
+    if dry_run:
+        log(f"Summary (Dry Run Preview): Would free {res_storage['freed_str']} storage | Would trim RAM working sets | Scanned {res_cpu['processes_scanned']} tasks | Would flush DNS cache.")
+    else:
+        log(f"Summary: Storage [{res_storage['freed_str']}] | Reclaimed {res_ram['reclaimed_str']} RAM | Scanned {res_cpu['processes_scanned']} tasks.")
     log("=" * 60)
 
     return {
         "os": os_type,
+        "dry_run": dry_run,
         "storage": res_storage,
         "ram": res_ram,
         "cpu": res_cpu,

@@ -1,9 +1,8 @@
 """Battery and Power Scanner for Hardware Gauntlet."""
 
-import os
-import sys
-import platform
 import json
+import os
+import platform
 from typing import Optional
 
 try:
@@ -51,22 +50,45 @@ class BatteryScanner(BaseScanner):
                 data = json.loads(out)
                 items = data.get("SPPowerDataType", [])
                 for item in items:
-                    info.cycle_count = item.get("sppower_battery_cycle_count")
-                    info.health_status = item.get("sppower_battery_health", "Normal")
+                    if "sppower_battery_cycle_count" in item and item["sppower_battery_cycle_count"] is not None:
+                        try:
+                            info.cycle_count = int(item["sppower_battery_cycle_count"])
+                        except (ValueError, TypeError):
+                            pass
+                    if "sppower_battery_health" in item and item["sppower_battery_health"]:
+                        info.health_status = str(item["sppower_battery_health"]).strip()
             except Exception:
                 pass
 
     def _scan_linux_battery(self, info: BatteryInfo) -> None:
         bat_dir = "/sys/class/power_supply"
-        if os.path.exists(bat_dir):
-            for entry in os.listdir(bat_dir):
-                if entry.startswith("BAT"):
-                    base = os.path.join(bat_dir, entry)
-                    cycle_file = os.path.join(base, "cycle_count")
-                    if os.path.exists(cycle_file):
-                        try:
-                            with open(cycle_file, "r") as f:
-                                info.cycle_count = int(f.read().strip())
-                        except Exception:
-                            pass
-                    break
+        if not os.path.exists(bat_dir):
+            return
+        for entry in sorted(os.listdir(bat_dir)):
+            if not entry.startswith("BAT"):
+                continue
+            base = os.path.join(bat_dir, entry)
+
+            def _read_int(filename: str, base_dir: str = base) -> Optional[int]:
+                fp = os.path.join(base_dir, filename)
+                if os.path.exists(fp):
+                    try:
+                        with open(fp, "r", encoding="utf-8", errors="replace") as f:
+                            val = f.read().strip()
+                            if val.lstrip("-").isdigit():
+                                return int(val)
+                    except Exception:
+                        pass
+                return None
+
+            cycles = _read_int("cycle_count")
+            if cycles is not None and cycles >= 0:
+                info.cycle_count = cycles
+
+            full = _read_int("energy_full") or _read_int("charge_full")
+            design = _read_int("energy_full_design") or _read_int("charge_full_design")
+            if full is not None and design is not None and design > 0 and full > 0:
+                health_pct = min(100, int(round((full / design) * 100)))
+                label = "Healthy" if health_pct >= 80 else ("Fair" if health_pct >= 60 else "Degraded")
+                info.health_status = f"{label} ({health_pct}% design capacity)"
+            break
