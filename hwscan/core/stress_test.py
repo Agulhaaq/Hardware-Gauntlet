@@ -21,6 +21,11 @@ import psutil
 from hwscan.core.utils import parse_wmi_thermal_temperatures
 
 
+def _monotonic() -> float:
+    """Monotonic clock hook isolated for deterministic deadline testing."""
+    return time.monotonic()
+
+
 def _cpu_worker_process(stop_event: Any) -> None:
     """Worker process for maxing out a CPU core with mathematical load, bypassing CPython GIL."""
     while not stop_event.is_set():
@@ -623,12 +628,21 @@ class StressTestEngine:
         unmonitored_components: Set[str] = set()
         frozen_components: Set[str] = set()
         threads: List[threading.Thread] = []
+        telemetry_thread: Optional[threading.Thread] = None
         cpu_processes: List[Any] = []
         mp_stop: Any = None
+        start_mono = _monotonic()
         start_time = time.time()
-        peak_cpu_load = 0.0
-        peak_cpu_temp = 0.0
-        peak_gpu_temp = 0
+        deadline_lock = threading.Lock()
+        deadline_state: Dict[str, Any] = {
+            "effective_duration": max(1, duration),
+            "deadline_mono": start_mono + max(1, duration),
+            "sim_done": False,
+            "telemetry_error": None,
+            "peak_cpu_load": 0.0,
+            "peak_cpu_temp": 0.0,
+            "peak_gpu_temp": 0,
+        }
         controller_error: Optional[str] = None
         final_summary: Optional[Dict[str, Any]] = None
         with self._state_lock:
@@ -640,12 +654,16 @@ class StressTestEngine:
             init_cpu = probe.get("cpu_temp")
             init_gpu = probe.get("gpu_temp")
             unmonitored_components = set(probe.get("unmonitored_components", []))
-            cpu_changed = False
-            gpu_changed = False
             effective_duration = min(duration, self.UNMONITORED_MAX_DURATION_SECONDS) if unmonitored_components else duration
+            # Capture monotonic deadline BEFORE spawning the first worker so spawn overhead cannot extend load
+            start_mono = _monotonic()
+            start_time = time.time()
+            with deadline_lock:
+                deadline_state["effective_duration"] = effective_duration
+                deadline_state["deadline_mono"] = start_mono + effective_duration
 
             # 1. Launch CPU workers (all logical cores) bypassing GIL via multiprocessing
-            if test_cpu and not stop_ev.is_set():
+            if test_cpu and not stop_ev.is_set() and _monotonic() < deadline_state["deadline_mono"]:
                 cpu_count = os.cpu_count() or 4
                 started_processes: List[Any] = []
                 try:
@@ -654,11 +672,11 @@ class StressTestEngine:
                         self._mp_stop_event = mp_stop
                         self._cpu_processes.clear()
                     for _ in range(cpu_count):
-                        if stop_ev.is_set():
+                        if stop_ev.is_set() or _monotonic() >= deadline_state["deadline_mono"]:
                             break
                         p = mp.Process(target=_cpu_worker_process, args=(mp_stop,), daemon=True)
                         with self._state_lock:
-                            if stop_ev.is_set():
+                            if stop_ev.is_set() or _monotonic() >= deadline_state["deadline_mono"]:
                                 break
                             self._cpu_processes.append(p)
                             cpu_processes.append(p)
@@ -672,7 +690,7 @@ class StressTestEngine:
                             if p in cpu_processes:
                                 cpu_processes.remove(p)
                             raise
-                        if stop_ev.is_set():
+                        if stop_ev.is_set() or _monotonic() >= deadline_state["deadline_mono"]:
                             break
                 except Exception:
                     if mp_stop is not None:
@@ -687,142 +705,209 @@ class StressTestEngine:
                         self._cpu_processes.clear()
                         self._mp_stop_event = None
                     # Threading fallback for environments where process spawning is restricted
-                    if not stop_ev.is_set():
+                    if not stop_ev.is_set() and _monotonic() < deadline_state["deadline_mono"]:
                         for _ in range(cpu_count):
-                            if stop_ev.is_set():
+                            if stop_ev.is_set() or _monotonic() >= deadline_state["deadline_mono"]:
                                 break
                             t = threading.Thread(target=self._cpu_worker, args=(stop_ev,), daemon=True)
                             t.start()
                             threads.append(t)
 
             # 2. Launch RAM worker
-            if test_ram and not stop_ev.is_set():
+            if test_ram and not stop_ev.is_set() and _monotonic() < deadline_state["deadline_mono"]:
                 t = threading.Thread(target=self._ram_worker, args=(ram_mb, stop_ev), daemon=True)
                 t.start()
                 threads.append(t)
 
             # 3. Launch Disk worker
-            if test_disk and not stop_ev.is_set():
+            if test_disk and not stop_ev.is_set() and _monotonic() < deadline_state["deadline_mono"]:
                 t = threading.Thread(target=self._disk_worker, args=(stop_ev,), daemon=True)
                 t.start()
                 threads.append(t)
 
             # 4. Launch GPU VRAM worker
-            if test_gpu and not stop_ev.is_set():
+            if test_gpu and not stop_ev.is_set() and _monotonic() < deadline_state["deadline_mono"]:
                 t = threading.Thread(target=self._gpu_worker, args=(gpu_vram_mb, stop_ev), daemon=True)
                 t.start()
                 threads.append(t)
 
-            start_time = time.time()
-
-            # Telemetry loop
-            while not stop_ev.is_set():
-                elapsed = time.time() - start_time
-                if elapsed >= effective_duration:
-                    break
-
-                cpu_percent = psutil.cpu_percent(interval=0.5)
-                peak_cpu_load = max(peak_cpu_load, cpu_percent)
-                if stop_ev.is_set():
-                    break
-
-                cpu_temp = self.get_cpu_temperature()
-                if cpu_temp is not None:
-                    peak_cpu_temp = max(peak_cpu_temp, cpu_temp)
-
-                gpu_temp = self.get_gpu_temperature()
-                if gpu_temp is not None:
-                    peak_gpu_temp = max(peak_gpu_temp, gpu_temp)
-
-                gpu_util = self.get_gpu_utilization()
-
-                mem = psutil.virtual_memory()
-
-                freq = psutil.cpu_freq()
-                curr_freq_mhz = freq.current if freq else 0.0
-
-                # Track per-component thermal availability and 30s frozen-sensor threshold
-                elapsed_post = time.time() - start_time
-                if test_cpu:
-                    if cpu_temp is None:
-                        unmonitored_components.add("CPU")
-                        effective_duration = min(effective_duration, self.UNMONITORED_MAX_DURATION_SECONDS)
-                    elif init_cpu is not None and cpu_temp != init_cpu:
-                        cpu_changed = True
-
-                if test_gpu:
-                    if gpu_temp is None:
-                        unmonitored_components.add("GPU")
-                        effective_duration = min(effective_duration, self.UNMONITORED_MAX_DURATION_SECONDS)
-                    elif init_gpu is not None and gpu_temp != init_gpu:
-                        gpu_changed = True
-
-                if elapsed_post >= self.FROZEN_SENSOR_THRESHOLD_SECONDS:
-                    if test_cpu and init_cpu is not None and not cpu_changed:
-                        frozen_components.add("CPU")
-                        unmonitored_components.add("CPU")
-                    if test_gpu and init_gpu is not None and not gpu_changed:
-                        frozen_components.add("GPU")
-                        unmonitored_components.add("GPU")
-
-                # Emergency Thermal Watchdog & Kill Switch Check
+            def _telemetry_loop() -> None:
+                cpu_changed = False
+                gpu_changed = False
+                local_peak_load = 0.0
+                local_peak_cpu_temp = 0.0
+                local_peak_gpu_temp = 0
                 try:
-                    from hwscan.core.governance import is_kill_switch_active, is_feature_allowed
-                    if is_kill_switch_active():
+                    while not stop_ev.is_set():
+                        mono_elapsed = _monotonic() - start_mono
+                        wall_elapsed = max(0.0, time.time() - start_time)
+                        with deadline_lock:
+                            cur_dur = deadline_state["effective_duration"]
+                            cur_deadline = deadline_state["deadline_mono"]
+                        if mono_elapsed >= (cur_deadline - start_mono) or wall_elapsed >= cur_dur:
+                            with deadline_lock:
+                                deadline_state["sim_done"] = True
+                            stop_ev.set()
+                            break
+
+                        cpu_percent = psutil.cpu_percent(interval=0.5)
+                        local_peak_load = max(local_peak_load, cpu_percent)
+                        with deadline_lock:
+                            deadline_state["peak_cpu_load"] = local_peak_load
+                        if stop_ev.is_set():
+                            break
+
+                        cpu_temp = self.get_cpu_temperature()
+                        if cpu_temp is not None:
+                            local_peak_cpu_temp = max(local_peak_cpu_temp, cpu_temp)
+                            with deadline_lock:
+                                deadline_state["peak_cpu_temp"] = local_peak_cpu_temp
+
+                        gpu_temp = self.get_gpu_temperature()
+                        if gpu_temp is not None:
+                            local_peak_gpu_temp = max(local_peak_gpu_temp, gpu_temp)
+                            with deadline_lock:
+                                deadline_state["peak_gpu_temp"] = local_peak_gpu_temp
+
+                        gpu_util = self.get_gpu_utilization()
+                        mem = psutil.virtual_memory()
+                        freq = psutil.cpu_freq()
+                        curr_freq_mhz = freq.current if freq else 0.0
+
+                        if stop_ev.is_set():
+                            break
+
+                        mono_post = _monotonic() - start_mono
+                        wall_post = max(0.0, time.time() - start_time)
+                        elapsed_post = max(mono_post, wall_post)
+
+                        with deadline_lock:
+                            if test_cpu:
+                                if cpu_temp is None:
+                                    unmonitored_components.add("CPU")
+                                    deadline_state["effective_duration"] = min(
+                                        deadline_state["effective_duration"],
+                                        self.UNMONITORED_MAX_DURATION_SECONDS,
+                                    )
+                                    deadline_state["deadline_mono"] = min(
+                                        deadline_state["deadline_mono"],
+                                        start_mono + self.UNMONITORED_MAX_DURATION_SECONDS,
+                                    )
+                                elif init_cpu is not None and cpu_temp != init_cpu:
+                                    cpu_changed = True
+
+                            if test_gpu:
+                                if gpu_temp is None:
+                                    unmonitored_components.add("GPU")
+                                    deadline_state["effective_duration"] = min(
+                                        deadline_state["effective_duration"],
+                                        self.UNMONITORED_MAX_DURATION_SECONDS,
+                                    )
+                                    deadline_state["deadline_mono"] = min(
+                                        deadline_state["deadline_mono"],
+                                        start_mono + self.UNMONITORED_MAX_DURATION_SECONDS,
+                                    )
+                                elif init_gpu is not None and gpu_temp != init_gpu:
+                                    gpu_changed = True
+
+                            if elapsed_post >= self.FROZEN_SENSOR_THRESHOLD_SECONDS:
+                                if test_cpu and init_cpu is not None and not cpu_changed:
+                                    frozen_components.add("CPU")
+                                    unmonitored_components.add("CPU")
+                                if test_gpu and init_gpu is not None and not gpu_changed:
+                                    frozen_components.add("GPU")
+                                    unmonitored_components.add("GPU")
+
+                            cur_dur = deadline_state["effective_duration"]
+                            thermal_status = "UNMONITORED" if unmonitored_components else "MONITORED"
+                            snap_unmon = sorted(unmonitored_components)
+                            snap_frozen = sorted(frozen_components)
+
+                        # Emergency Thermal Watchdog & Kill Switch Check
+                        try:
+                            from hwscan.core.governance import is_kill_switch_active, is_feature_allowed
+                            if is_kill_switch_active():
+                                with self._state_lock:
+                                    if run_id is None or self._active_run_id == run_id:
+                                        self._killed_by_switch = True
+                                stop_ev.set()
+                                break
+                            allow_thermal_abort = is_feature_allowed("allow_thermal_auto_abort")
+                        except Exception:
+                            with self._state_lock:
+                                if run_id is None or self._active_run_id == run_id:
+                                    self._killed_by_switch = True
+                            stop_ev.set()
+                            break
+
+                        valid_temps = [float(t) for t in (gpu_temp, cpu_temp) if t is not None]
+                        effective_temp = max(valid_temps) if valid_temps else None
                         with self._state_lock:
-                            self._killed_by_switch = True
-                        stop_ev.set()
-                        break
-                    allow_thermal_abort = is_feature_allowed("allow_thermal_auto_abort")
-                except Exception:
-                    # Fail closed on governance check failure
-                    with self._state_lock:
-                        self._killed_by_switch = True
+                            if run_id is not None and self._active_run_id != run_id:
+                                break
+                            if allow_thermal_abort and effective_temp is not None and effective_temp >= self.CRITICAL_TEMP_CEILING_C:
+                                self._overheat_ticks += 1
+                                if self._overheat_ticks >= self.MAX_OVERHEAT_TICKS:
+                                    self._emergency_thermal_aborted = True
+                                    stop_ev.set()
+                                    break
+                            else:
+                                self._overheat_ticks = 0
+
+                            telemetry = {
+                                "elapsed": round(elapsed_post, 1),
+                                "duration": cur_dur,
+                                "progress_percent": min(100.0, round((elapsed_post / max(1, cur_dur)) * 100, 1)),
+                                "cpu_percent": cpu_percent,
+                                "peak_cpu_load": local_peak_load,
+                                "cpu_freq_mhz": curr_freq_mhz,
+                                "cpu_temp": cpu_temp,
+                                "peak_cpu_temp": round(local_peak_cpu_temp, 1) if local_peak_cpu_temp > 0 else None,
+                                "gpu_temp": gpu_temp,
+                                "peak_gpu_temp": local_peak_gpu_temp,
+                                "gpu_util": gpu_util,
+                                "gpu_vram_tested_mb": self._gpu_tested_mb,
+                                "gpu_vram_errors": self._gpu_errors,
+                                "gpu_backend": self._gpu_backend,
+                                "ram_percent": mem.percent,
+                                "ram_errors": self._ram_errors,
+                                "disk_write_speed": self._disk_write_speed,
+                                "disk_read_speed": self._disk_read_speed,
+                                "thermal_emergency_aborted": self._emergency_thermal_aborted,
+                                "thermal_protection_status": thermal_status,
+                                "unmonitored_components": snap_unmon,
+                                "frozen_components": snap_frozen,
+                                "is_running": True
+                            }
+
+                        if stop_ev.is_set():
+                            break
+                        if run_telemetry_cb:
+                            run_telemetry_cb(telemetry)
+
+                        if snap_frozen:
+                            with deadline_lock:
+                                deadline_state["sim_done"] = True
+                            stop_ev.set()
+                            break
+                except Exception as ex:
+                    with deadline_lock:
+                        deadline_state["telemetry_error"] = f"{type(ex).__name__}: {ex}" if str(ex) else type(ex).__name__
                     stop_ev.set()
+
+            telemetry_thread = threading.Thread(target=_telemetry_loop, daemon=True)
+            telemetry_thread.start()
+
+            # Deadline enforcement loop that cannot be blocked by telemetry reads or callbacks
+            while not stop_ev.is_set():
+                mono_now = _monotonic()
+                with deadline_lock:
+                    dl = deadline_state["deadline_mono"]
+                    sim_done = deadline_state["sim_done"]
+                remaining = dl - mono_now
+                if sim_done or remaining <= 0:
                     break
-
-                valid_temps = [float(t) for t in (gpu_temp, cpu_temp) if t is not None]
-                effective_temp = max(valid_temps) if valid_temps else None
-                if allow_thermal_abort and effective_temp is not None and effective_temp >= self.CRITICAL_TEMP_CEILING_C:
-                    self._overheat_ticks += 1
-                    if self._overheat_ticks >= self.MAX_OVERHEAT_TICKS:
-                        self._emergency_thermal_aborted = True
-                        break
-                else:
-                    self._overheat_ticks = 0
-
-                thermal_status = "UNMONITORED" if unmonitored_components else "MONITORED"
-                telemetry = {
-                    "elapsed": round(elapsed_post, 1),
-                    "duration": effective_duration,
-                    "progress_percent": min(100.0, round((elapsed_post / max(1, effective_duration)) * 100, 1)),
-                    "cpu_percent": cpu_percent,
-                    "peak_cpu_load": peak_cpu_load,
-                    "cpu_freq_mhz": curr_freq_mhz,
-                    "cpu_temp": cpu_temp,
-                    "peak_cpu_temp": round(peak_cpu_temp, 1) if peak_cpu_temp > 0 else None,
-                    "gpu_temp": gpu_temp,
-                    "peak_gpu_temp": peak_gpu_temp,
-                    "gpu_util": gpu_util,
-                    "gpu_vram_tested_mb": self._gpu_tested_mb,
-                    "gpu_vram_errors": self._gpu_errors,
-                    "gpu_backend": self._gpu_backend,
-                    "ram_percent": mem.percent,
-                    "ram_errors": self._ram_errors,
-                    "disk_write_speed": self._disk_write_speed,
-                    "disk_read_speed": self._disk_read_speed,
-                    "thermal_emergency_aborted": self._emergency_thermal_aborted,
-                    "thermal_protection_status": thermal_status,
-                    "unmonitored_components": sorted(unmonitored_components),
-                    "frozen_components": sorted(frozen_components),
-                    "is_running": True
-                }
-
-                if run_telemetry_cb:
-                    run_telemetry_cb(telemetry)
-
-                if frozen_components:
-                    break
+                stop_ev.wait(timeout=min(0.05, remaining))
         except Exception as ex:
             controller_error = f"{type(ex).__name__}: {ex}" if str(ex) else type(ex).__name__
         finally:
@@ -840,6 +925,20 @@ class StressTestEngine:
                         t.join(timeout=1.0)
                 except Exception:
                     pass
+            if telemetry_thread is not None and telemetry_thread.is_alive():
+                try:
+                    telemetry_thread.join(timeout=0.1)
+                except Exception:
+                    pass
+
+            with deadline_lock:
+                if controller_error is None:
+                    controller_error = deadline_state["telemetry_error"]
+                peak_cpu_load = deadline_state["peak_cpu_load"]
+                peak_cpu_temp = deadline_state["peak_cpu_temp"]
+                peak_gpu_temp = deadline_state["peak_gpu_temp"]
+                snap_unmonitored = set(unmonitored_components)
+                snap_frozen = set(frozen_components)
 
             with self._state_lock:
                 is_current_run = (run_id is None or self._active_run_id == run_id)
@@ -874,9 +973,9 @@ class StressTestEngine:
                     except Exception:
                         pass
 
-                total_elapsed = round(time.time() - start_time, 1)
+                total_elapsed = round(max(0.0, _monotonic() - start_mono), 1)
                 no_errors = (ram_errors == 0 and gpu_errors == 0 and controller_error is None)
-                thermal_unmonitored = bool(unmonitored_components or frozen_components)
+                thermal_unmonitored = bool(snap_unmonitored or snap_frozen)
                 thermal_status = "UNMONITORED" if thermal_unmonitored else "MONITORED"
                 if controller_error is not None:
                     status_text = f"ERROR ({controller_error})"
@@ -894,8 +993,8 @@ class StressTestEngine:
                     status_text = f"FAILED (RAM: {ram_errors}, GPU: {gpu_errors})"
                     stability_passed = False
                 elif thermal_unmonitored:
-                    comps_lbl = "/".join(sorted(unmonitored_components))
-                    suffix = ": FROZEN SENSOR" if frozen_components else ""
+                    comps_lbl = "/".join(sorted(snap_unmonitored))
+                    suffix = ": FROZEN SENSOR" if snap_frozen else ""
                     status_text = f"UNMONITORED ({comps_lbl}{suffix})"
                     stability_passed = False
                 else:
@@ -915,8 +1014,8 @@ class StressTestEngine:
                     "disk_read_speed": disk_read_speed,
                     "thermal_emergency_aborted": emergency_thermal_aborted,
                     "thermal_protection_status": thermal_status,
-                    "unmonitored_components": sorted(unmonitored_components),
-                    "frozen_components": sorted(frozen_components),
+                    "unmonitored_components": sorted(snap_unmonitored),
+                    "frozen_components": sorted(snap_frozen),
                     "aborted_by_kill_switch": killed,
                     "stopped_by_user": user_stopped,
                     "error": controller_error,

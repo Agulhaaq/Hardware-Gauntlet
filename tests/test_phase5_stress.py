@@ -658,3 +658,130 @@ def test_immediate_restart_does_not_overwrite_previous_run_callback_or_counters(
     assert "FAILED" in cb1_results[0]["stability_status"]
 
 
+def test_unmonitored_deadline_terminates_workers_despite_slow_telemetry(monkeypatch):
+    """Monotonic unmonitored deadline must terminate workers promptly even if telemetry blocks."""
+    import threading
+    from unittest.mock import MagicMock
+
+    engine = StressTestEngine()
+    assert engine.UNMONITORED_MAX_DURATION_SECONDS == 15
+    monkeypatch.setattr(engine, "UNMONITORED_MAX_DURATION_SECONDS", 1)
+
+    fake_proc = MagicMock()
+    fake_proc.is_alive.return_value = True
+    monkeypatch.setattr("hwscan.core.stress_test.mp.Process", lambda *_a, **_kw: fake_proc)
+    monkeypatch.setattr("hwscan.core.stress_test.os.cpu_count", lambda: 1)
+    monkeypatch.setattr("hwscan.core.stress_test.psutil.cpu_percent", lambda interval=0.5: 20.0)
+    monkeypatch.setattr(engine, "get_cpu_temperature", lambda: None)
+    monkeypatch.setattr(engine, "get_gpu_temperature", lambda: 50)
+
+    telemetry_entered = threading.Event()
+    release_telemetry = threading.Event()
+    completed = []
+    completion_ev = threading.Event()
+
+    def deliberately_slow_telemetry(_data):
+        telemetry_entered.set()
+        # Simulate a hung/slow telemetry consumer that blocks well past the 1s cap
+        release_telemetry.wait(timeout=5.0)
+
+    def on_comp(summary):
+        completed.append(summary)
+        completion_ev.set()
+
+    start_wall = time.monotonic()
+    try:
+        engine.start_test(
+            duration_seconds=30,
+            test_cpu=True,
+            test_ram=False,
+            test_disk=False,
+            test_gpu=False,
+            confirm_unmonitored=True,
+            on_telemetry=deliberately_slow_telemetry,
+            on_completion=on_comp,
+        )
+        assert telemetry_entered.wait(timeout=1.5), "Expected telemetry callback to start"
+        assert completion_ev.wait(timeout=2.0), "Deadline loop was blocked by slow telemetry callback"
+        elapsed = time.monotonic() - start_wall
+        assert elapsed < 2.2
+        assert fake_proc.terminate.called
+        assert not engine.is_running
+        assert len(completed) == 1
+        assert completed[0]["passed"] is False
+        assert "UNMONITORED" in completed[0]["stability_status"]
+    finally:
+        release_telemetry.set()
+        engine.stop_test()
+
+
+def test_unmonitored_15s_deadline_set_before_first_spawn_and_immune_to_wall_clock_jump(monkeypatch):
+    """Exact 15s monotonic deadline starts before first worker spawn even if wall clock jumps back."""
+    import threading
+    from unittest.mock import MagicMock
+
+    engine = StressTestEngine()
+    mono_state = {"val": 500.0}
+    wall_state = {"val": 2000.0}
+    call_order = []
+
+    def fake_monotonic():
+        call_order.append(("monotonic", mono_state["val"]))
+        return mono_state["val"]
+
+    def fake_wall_time():
+        return wall_state["val"]
+
+    fake_proc = MagicMock()
+    fake_proc.is_alive.return_value = True
+
+    def slow_spawn():
+        call_order.append(("spawn", mono_state["val"]))
+        # Simulate slow spawn + backward wall-clock jump (NTP correction)
+        mono_state["val"] += 3.0
+        wall_state["val"] -= 3600.0
+
+    fake_proc.start.side_effect = slow_spawn
+
+    monkeypatch.setattr("hwscan.core.stress_test._monotonic", fake_monotonic)
+    monkeypatch.setattr("hwscan.core.stress_test.time.time", fake_wall_time)
+    monkeypatch.setattr("hwscan.core.stress_test.mp.Process", lambda *_a, **_kw: fake_proc)
+    monkeypatch.setattr("hwscan.core.stress_test.os.cpu_count", lambda: 1)
+    monkeypatch.setattr("hwscan.core.stress_test.psutil.cpu_percent", lambda interval=0.5: 15.0)
+    monkeypatch.setattr(engine, "get_cpu_temperature", lambda: None)
+    monkeypatch.setattr(engine, "get_gpu_temperature", lambda: 50)
+
+    telemetry_entered = threading.Event()
+    completed = []
+    comp_ev = threading.Event()
+
+    def slow_tel(_data):
+        telemetry_entered.set()
+        # Advance monotonic clock to 515.1 (15.1s from pre-spawn 500.0, i.e., only 12.1s after spawn!)
+        mono_state["val"] = 515.1
+
+    def on_comp(summary):
+        completed.append(summary)
+        comp_ev.set()
+
+    engine.start_test(
+        duration_seconds=60,
+        test_cpu=True,
+        test_ram=False,
+        test_disk=False,
+        test_gpu=False,
+        confirm_unmonitored=True,
+        on_telemetry=slow_tel,
+        on_completion=on_comp,
+    )
+    assert comp_ev.wait(timeout=3.0)
+    # Monotonic baseline 500.0 MUST have been captured before spawn occurred
+    mono_before_spawn = [entry for entry in call_order if entry[0] == "monotonic" and entry[1] == 500.0]
+    spawn_idx = next(i for i, e in enumerate(call_order) if e[0] == "spawn")
+    assert mono_before_spawn and call_order.index(mono_before_spawn[0]) < spawn_idx
+    assert fake_proc.terminate.called
+    assert len(completed) == 1
+    assert completed[0]["passed"] is False
+    assert "UNMONITORED" in completed[0]["stability_status"]
+
+
