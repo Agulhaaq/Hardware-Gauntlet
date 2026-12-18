@@ -20,6 +20,8 @@ from typing import Dict, Any, Callable, Optional, List, Set, Iterable, Tuple
 import psutil
 from hwscan.core.utils import parse_wmi_thermal_temperatures
 
+_DEFAULT_MP_PROCESS = mp.Process
+
 
 def _monotonic() -> float:
     """Monotonic clock hook isolated for deterministic deadline testing."""
@@ -203,7 +205,7 @@ class StressTestEngine:
                 ["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"],
                 creationflags=cflags,
                 text=True,
-                timeout=1
+                timeout=0.5
             ).strip()
             if out:
                 first_val = out.split("\n")[0].strip()
@@ -218,7 +220,7 @@ class StressTestEngine:
                 ["rocm-smi", "--showuse", "--json"],
                 creationflags=cflags,
                 text=True,
-                timeout=1
+                timeout=0.5
             ).strip()
             if out:
                 data = json.loads(out)
@@ -778,14 +780,18 @@ class StressTestEngine:
                     cpu_count = os.cpu_count() or 4
                     started_processes: List[Any] = []
                     try:
-                        mp_stop = mp.Event()
+                        mp_ctx = mp.get_context("spawn")
+                        process_cls: Any = mp.Process
+                        if process_cls is _DEFAULT_MP_PROCESS:
+                            process_cls = mp_ctx.Process
+                        mp_stop = mp_ctx.Event()
                         with self._state_lock:
                             self._mp_stop_event = mp_stop
                             self._cpu_processes.clear()
                         for _ in range(cpu_count):
                             if stop_ev.is_set() or _monotonic() >= deadline_state["deadline_mono"]:
                                 break
-                            p = mp.Process(target=_cpu_worker_process, args=(mp_stop,), daemon=True)
+                            p = process_cls(target=_cpu_worker_process, args=(mp_stop,), daemon=True)
                             with self._state_lock:
                                 if stop_ev.is_set() or _monotonic() >= deadline_state["deadline_mono"]:
                                     break
@@ -946,6 +952,7 @@ class StressTestEngine:
                                     unmonitored_components.add("GPU")
 
                             cur_dur = deadline_state["effective_duration"]
+                            cur_deadline_snap = deadline_state["deadline_mono"]
                             thermal_status = "UNMONITORED" if unmonitored_components else "MONITORED"
                             snap_unmon = sorted(unmonitored_components)
                             snap_frozen = sorted(frozen_components)
@@ -966,7 +973,7 @@ class StressTestEngine:
                                 with deadline_lock:
                                     deadline_state["peak_gpu_temp"] = local_peak_gpu_temp
 
-                        gpu_util = self.get_gpu_utilization() if (test_gpu or cur_dur >= 2) else None
+                        gpu_util = self.get_gpu_utilization() if (not stop_ev.is_set() and _monotonic() < cur_deadline_snap and (test_gpu or cur_dur >= 2)) else None
                         mem = psutil.virtual_memory()
                         freq = psutil.cpu_freq()
                         curr_freq_mhz = freq.current if freq else 0.0
@@ -1092,7 +1099,7 @@ class StressTestEngine:
                 if telemetry_thread.is_alive():
                     try:
                         # Wait briefly for an in-flight probe on normal exit, without letting blocked telemetry delay shutdown
-                        telemetry_thread.join(timeout=0.75 if deadline_expired else 2.5)
+                        telemetry_thread.join(timeout=2.0 if deadline_expired else 2.5)
                     except Exception:
                         pass
                 telemetry_timed_out = telemetry_thread.is_alive()

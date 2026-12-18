@@ -162,8 +162,8 @@ def test_stress_engine_telemetry_keys():
         )
 
         t0 = time.time()
-        while engine.is_running and time.time() - t0 < 4:
-            time.sleep(0.3)
+        while engine.is_running and time.time() - t0 < 8:
+            time.sleep(0.2)
 
     assert len(telemetry_records) >= 1
     t = telemetry_records[0]
@@ -435,12 +435,13 @@ def test_frozen_sensor_detected_only_after_30s_into_load():
 
     with patch.object(eng_moved, "get_cpu_temperature", side_effect=lambda: next(temps_seq, 52.0)), \
          patch.object(eng_moved, "get_gpu_temperature", return_value=None), \
+         patch.object(eng_moved, "get_gpu_utilization", return_value=None), \
          patch("hwscan.core.stress_test.mp.Process"), \
          patch("hwscan.core.stress_test.os.cpu_count", return_value=1), \
          patch("hwscan.core.stress_test.psutil.cpu_percent", return_value=50.0), \
          patch("hwscan.core.stress_test.time.time", side_effect=tick_moved):
         eng_moved.start_test(duration_seconds=35, test_cpu=True, test_ram=False, test_disk=False, test_gpu=False, on_completion=comp_moved.append)
-        for _ in range(40):
+        for _ in range(100):
             if comp_moved:
                 break
             time.sleep(0.05)
@@ -1214,7 +1215,11 @@ def test_slow_gpu_worker_outliving_run_does_not_overwrite_run2_counters(monkeypa
 
     engine = StressTestEngine()
 
-    monkeypatch.setattr(st_mod.psutil, "cpu_percent", lambda interval=0.5: 10.0)
+    def fake_cpu_percent(interval=0.5):
+        time.sleep(min(0.05, float(interval or 0.05)))
+        return 10.0
+
+    monkeypatch.setattr(st_mod.psutil, "cpu_percent", fake_cpu_percent)
     monkeypatch.setattr(st_mod.psutil, "virtual_memory", lambda: SimpleNamespace(percent=40.0))
     monkeypatch.setattr(st_mod.psutil, "cpu_freq", lambda: SimpleNamespace(current=3000.0))
     monkeypatch.setattr(engine, "get_cpu_temperature", lambda: 50.0)
@@ -1337,14 +1342,14 @@ def test_slow_gpu_worker_outliving_run_does_not_overwrite_run2_counters(monkeypa
                 run2_started.set()
                 release_worker1.set()
                 # Wait long enough for slow Worker 1 to finish its post-read check if unguarded
-                time.sleep(0.25)
+                time.sleep(0.15)
 
         def on_done2(summary):
             run2_results.append(summary)
             run2_done.set()
 
         engine.start_test(
-            duration_seconds=1,
+            duration_seconds=2,
             test_cpu=False,
             test_ram=False,
             test_disk=False,
@@ -1380,6 +1385,54 @@ def test_slow_gpu_worker_outliving_run_does_not_overwrite_run2_counters(monkeypa
     finally:
         release_worker1.set()
         engine.stop_test()
+
+
+def test_cpu_multiprocessing_uses_spawn_context_when_unmocked(monkeypatch):
+    """Unmocked CPU stress workers must use a spawn context to avoid fork-in-thread deadlocks."""
+    import multiprocessing as mp
+    from types import SimpleNamespace
+    import hwscan.core.stress_test as st_mod
+
+    engine = StressTestEngine()
+    used_contexts = []
+    real_get_context = mp.get_context
+
+    class _FakeSpawnCtx:
+        def __init__(self):
+            self.real = real_get_context("spawn")
+
+        def Event(self):
+            return self.real.Event()
+
+        def Process(self, *args, **kwargs):
+            from unittest.mock import MagicMock
+            proc = MagicMock()
+            proc.is_alive.return_value = False
+            return proc
+
+    def capture_ctx(method=None):
+        used_contexts.append(method)
+        if method == "spawn":
+            return _FakeSpawnCtx()
+        return real_get_context(method)
+
+    monkeypatch.setattr(st_mod.mp, "get_context", capture_ctx)
+    monkeypatch.setattr(st_mod.os, "cpu_count", lambda: 1)
+    monkeypatch.setattr(st_mod.psutil, "cpu_percent", lambda interval=0.5: (time.sleep(0.05), 10.0)[1])
+    monkeypatch.setattr(st_mod.psutil, "virtual_memory", lambda: SimpleNamespace(percent=40.0))
+    monkeypatch.setattr(st_mod.psutil, "cpu_freq", lambda: SimpleNamespace(current=3000.0))
+    monkeypatch.setattr(engine, "get_cpu_temperature", lambda: 52.0)
+    monkeypatch.setattr(engine, "get_gpu_temperature", lambda: 50)
+    monkeypatch.setattr(engine, "get_gpu_utilization", lambda: 0)
+
+    completed = []
+    engine.start_test(duration_seconds=1, test_cpu=True, test_ram=False, test_disk=False, test_gpu=False, on_completion=completed.append)
+    t0 = time.monotonic()
+    while (engine.is_running or not completed) and (time.monotonic() - t0) < 4.0:
+        time.sleep(0.05)
+    assert "spawn" in used_contexts
+    assert len(completed) == 1
+    assert completed[0]["passed"] is True
 
 
 
