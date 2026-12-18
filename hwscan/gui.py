@@ -1938,12 +1938,34 @@ class HardwareGauntletGUI:
                     messagebox.showwarning("Thermal Sensor Required", msg)
                     return
 
-                stress_progress["value"] = 100
                 verdict = summary.get("stability_status", "FAILED")
+                is_error = bool(summary.get("status") == "error" or summary.get("error") is not None or str(verdict).startswith("ERROR"))
                 is_aborted = bool(summary.get("aborted_by_kill_switch") or summary.get("thermal_emergency_aborted"))
                 is_stopped = bool(summary.get("stopped_by_user"))
                 is_unmonitored = bool(summary.get("thermal_protection_status") == "UNMONITORED" or "UNMONITORED" in verdict)
-                dial_state = "ABORTED" if is_aborted else ("STOPPED" if is_stopped else ("UNMONITORED" if is_unmonitored else "COMPLETE"))
+                is_incomplete = bool(
+                    summary.get("status") == "incomplete"
+                    or "INCOMPLETE" in verdict
+                    or summary.get("skipped_stages")
+                    or summary.get("unfinished_stages")
+                    or summary.get("incomplete_reasons")
+                )
+                is_failed = bool(summary.get("passed") is False and not (is_error or is_aborted or is_stopped or is_unmonitored or is_incomplete))
+                stress_progress["value"] = 0 if is_error else 100
+                if is_error:
+                    dial_state = "ERROR"
+                elif is_aborted:
+                    dial_state = "ABORTED"
+                elif is_stopped:
+                    dial_state = "STOPPED"
+                elif is_incomplete and not is_unmonitored:
+                    dial_state = "INCOMPLETE"
+                elif is_unmonitored:
+                    dial_state = "UNMONITORED"
+                elif is_failed:
+                    dial_state = "FAILED"
+                else:
+                    dial_state = "COMPLETE"
                 dial_cpu.update_value("0.0", 0.0, dial_state)
                 lbl_stress_status.config(text=f"Status: {dial_state} in {summary.get('total_elapsed', 0)}s • Verdict: {verdict}")
                 log_console(f"Torture benchmark finished. Verdict: {verdict}")
@@ -1961,12 +1983,18 @@ class HardwareGauntletGUI:
                     log_console(f"GPU VRAM Tortured: {summary.get('gpu_vram_tested_mb')} MB ({summary.get('gpu_backend')}) | Errors: {summary.get('gpu_vram_errors', 0)}")
                 if summary.get("disk_write_speed", 0) > 0:
                     log_console(f"Disk Sequential Write: {summary.get('disk_write_speed')} MB/s | Read: {summary.get('disk_read_speed')} MB/s")
-                if is_aborted:
+                if is_error:
+                    messagebox.showerror("Stress Test Error", f"Hardware Stress Test Failed to Complete!\n\nVerdict: {verdict}\n{summary.get('message', '')}")
+                elif is_aborted:
                     messagebox.showwarning("Stress Test Aborted", f"Hardware Stress Test Aborted!\n\nVerdict: {verdict}\nPeak CPU Load: {summary.get('peak_cpu_load', 0)}%\n{t_str}\nRAM Bit Errors: {summary.get('ram_errors', 0)}")
                 elif is_stopped:
                     messagebox.showinfo("Stress Test Stopped", f"Hardware Stress Test Stopped Before Completion.\n\nVerdict: {verdict}\nPeak CPU Load: {summary.get('peak_cpu_load', 0)}%\n{t_str}\nRAM Bit Errors: {summary.get('ram_errors', 0)}")
+                elif is_incomplete:
+                    messagebox.showwarning("Stress Test Incomplete", f"Hardware Stress Test is INCOMPLETE (NOT PASSED)!\n\nVerdict: {verdict}\nPeak CPU Load: {summary.get('peak_cpu_load', 0)}%\n{t_str}\nRAM Bit Errors: {summary.get('ram_errors', 0)}")
                 elif is_unmonitored:
                     messagebox.showwarning("Stress Test Unmonitored", f"Hardware Stress Test Ran Without Full Thermal Protection!\n\nVerdict: {verdict}\nPeak CPU Load: {summary.get('peak_cpu_load', 0)}%\n{t_str}\nRAM Bit Errors: {summary.get('ram_errors', 0)}")
+                elif is_failed:
+                    messagebox.showerror("Stress Test Failed", f"Hardware Stress Test Failed Integrity Verification!\n\nVerdict: {verdict}\nPeak CPU Load: {summary.get('peak_cpu_load', 0)}%\n{t_str}\nRAM Bit Errors: {summary.get('ram_errors', 0)}")
                 else:
                     messagebox.showinfo("Stress Test Complete", f"Hardware Torture Benchmark Finished!\n\nVerdict: {verdict}\nPeak CPU Load: {summary.get('peak_cpu_load', 0)}%\n{t_str}\nRAM Bit Errors: {summary.get('ram_errors', 0)}")
             root.after(0, update)

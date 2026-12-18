@@ -1008,3 +1008,200 @@ def test_gui_preflight_passes_confirmed_components_and_blocks_newly_unreadable_g
     assert any("Thermal Sensor Required" in t or "UNMONITORED" in m for t, m in warnings)
 
 
+def test_verdict_incomplete_when_telemetry_blocked_past_join(monkeypatch):
+    """If telemetry blocks past the deadline and join, monitored run must report INCOMPLETE, never PASSED."""
+    import threading
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    engine = StressTestEngine()
+    block_ev = threading.Event()
+    calls = {"cpu_temp": 0}
+
+    def preflight_then_block_cpu_temp():
+        calls["cpu_temp"] += 1
+        if calls["cpu_temp"] == 1:
+            return 55.0
+        block_ev.wait(timeout=10.0)
+        return 55.0
+
+    fake_proc = MagicMock()
+    alive = {"val": True}
+    fake_proc.is_alive.side_effect = lambda: alive["val"]
+    fake_proc.terminate.side_effect = lambda: alive.__setitem__("val", False)
+    monkeypatch.setattr("hwscan.core.stress_test.mp.Process", lambda *_a, **_kw: fake_proc)
+    monkeypatch.setattr("hwscan.core.stress_test.os.cpu_count", lambda: 1)
+    monkeypatch.setattr("hwscan.core.stress_test.psutil.cpu_percent", lambda interval=0.5: 25.0)
+    monkeypatch.setattr("hwscan.core.stress_test.psutil.virtual_memory", lambda: SimpleNamespace(percent=45.0))
+    monkeypatch.setattr("hwscan.core.stress_test.psutil.cpu_freq", lambda: SimpleNamespace(current=3000.0))
+    monkeypatch.setattr(engine, "get_cpu_temperature", preflight_then_block_cpu_temp)
+    monkeypatch.setattr(engine, "get_gpu_temperature", lambda: 50)
+    monkeypatch.setattr(engine, "get_gpu_utilization", lambda: 0)
+
+    completed = []
+    comp_ev = threading.Event()
+
+    def on_comp(res):
+        completed.append(res)
+        comp_ev.set()
+
+    try:
+        engine.start_test(
+            duration_seconds=1,
+            test_cpu=True,
+            test_ram=False,
+            test_disk=False,
+            test_gpu=False,
+            on_completion=on_comp,
+        )
+        assert comp_ev.wait(timeout=5.0), "Expected run completion after deadline"
+    finally:
+        block_ev.set()
+        engine.stop_test()
+
+    assert len(completed) == 1
+    res = completed[0]
+    assert res["passed"] is False
+    assert "PASSED" not in res["stability_status"]
+    assert "INCOMPLETE" in res["stability_status"]
+
+
+def test_verdict_incomplete_and_names_skipped_stages_when_deadline_expires_before_launch(monkeypatch):
+    """If deadline expires before RAM/Disk/GPU stages launch, report INCOMPLETE and name them."""
+    import threading
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    engine = StressTestEngine()
+    mono_state = {"val": 1000.0}
+
+    fake_proc = MagicMock()
+    alive = {"val": True}
+    fake_proc.is_alive.side_effect = lambda: alive["val"]
+    fake_proc.terminate.side_effect = lambda: alive.__setitem__("val", False)
+
+    def spawn_advances_past_deadline():
+        mono_state["val"] = 1006.0
+
+    fake_proc.start.side_effect = spawn_advances_past_deadline
+
+    monkeypatch.setattr("hwscan.core.stress_test._monotonic", lambda: mono_state["val"])
+    monkeypatch.setattr("hwscan.core.stress_test.mp.Process", lambda *_a, **_kw: fake_proc)
+    monkeypatch.setattr("hwscan.core.stress_test.os.cpu_count", lambda: 1)
+    monkeypatch.setattr("hwscan.core.stress_test.psutil.cpu_percent", lambda interval=0.5: 10.0)
+    monkeypatch.setattr("hwscan.core.stress_test.psutil.virtual_memory", lambda: SimpleNamespace(percent=40.0))
+    monkeypatch.setattr("hwscan.core.stress_test.psutil.cpu_freq", lambda: SimpleNamespace(current=2800.0))
+    monkeypatch.setattr(engine, "get_cpu_temperature", lambda: 52.0)
+    monkeypatch.setattr(engine, "get_gpu_temperature", lambda: 51)
+    monkeypatch.setattr(engine, "get_gpu_utilization", lambda: 0)
+
+    launched_extra = []
+    monkeypatch.setattr(engine, "_ram_worker", lambda *_a, **_kw: launched_extra.append("RAM"))
+    monkeypatch.setattr(engine, "_disk_worker", lambda *_a, **_kw: launched_extra.append("Disk"))
+    monkeypatch.setattr(engine, "_gpu_worker", lambda *_a, **_kw: launched_extra.append("GPU"))
+
+    completed = []
+    comp_ev = threading.Event()
+
+    def on_comp(res):
+        completed.append(res)
+        comp_ev.set()
+
+    engine.start_test(
+        duration_seconds=5,
+        test_cpu=True,
+        test_ram=True,
+        test_disk=True,
+        test_gpu=True,
+        on_completion=on_comp,
+    )
+    assert comp_ev.wait(timeout=4.0)
+    assert launched_extra == []
+    assert len(completed) == 1
+    res = completed[0]
+    assert res["passed"] is False
+    assert "PASSED" not in res["stability_status"]
+    assert "INCOMPLETE" in res["stability_status"]
+    for stage in ("RAM", "Disk", "GPU"):
+        assert stage in res.get("skipped_stages", [])
+        assert stage in res["stability_status"]
+
+
+def test_gui_shows_incomplete_dialog_plainly_and_never_complete(monkeypatch, tk_session_root):
+    """GUI completion handler must show an INCOMPLETE (NOT PASSED) dialog rather than Stress Test Complete."""
+    import tkinter as tk
+    from unittest.mock import MagicMock
+    import hwscan.gui as gui_mod
+
+    app = gui_mod.HardwareGauntletGUI()
+    monkeypatch.setattr(app.engine, "run_full_scan", MagicMock())
+    monkeypatch.setattr(app.stress_engine, "check_thermal_monitoring", lambda **_kw: {
+        "cpu_temp": 55.0,
+        "gpu_temp": 55,
+        "unmonitored_components": [],
+        "all_monitored": True,
+    })
+
+    def fake_start_test(*args, **kwargs):
+        cb = kwargs.get("on_completion")
+        if cb:
+            cb({
+                "status": "incomplete",
+                "stability_status": "INCOMPLETE (Skipped stages: Disk, GPU)",
+                "skipped_stages": ["Disk", "GPU"],
+                "incomplete_reasons": ["Skipped stages: Disk, GPU"],
+                "passed": False,
+                "thermal_emergency_aborted": False,
+                "thermal_protection_status": "MONITORED",
+                "aborted_by_kill_switch": False,
+                "stopped_by_user": False,
+                "peak_cpu_load": 15.0,
+                "ram_errors": 0,
+                "total_elapsed": 1.0,
+            })
+
+    monkeypatch.setattr(app.stress_engine, "start_test", fake_start_test)
+
+    created_buttons = []
+    orig_pill_init = gui_mod.PillButton.__init__
+
+    def cap_pill(self, *a, **kw):
+        orig_pill_init(self, *a, **kw)
+        created_buttons.append(self)
+
+    infos = []
+    warnings = []
+    errors = []
+    monkeypatch.setattr(gui_mod.PillButton, "__init__", cap_pill)
+    monkeypatch.setattr(gui_mod.messagebox, "showinfo", lambda title, msg: infos.append((title, msg)))
+    monkeypatch.setattr(gui_mod.messagebox, "showwarning", lambda title, msg: warnings.append((title, msg)))
+    monkeypatch.setattr(gui_mod.messagebox, "showerror", lambda title, msg: errors.append((title, msg)))
+
+    fake_root = tk.Toplevel(tk_session_root)
+    fake_root.withdraw()
+
+    def trigger_and_pump():
+        start_btn = next(b for b in created_buttons if "START TORTURE" in b.text)
+        start_btn.command()
+        for _ in range(10):
+            fake_root.update()
+            time.sleep(0.02)
+        try:
+            fake_root.destroy()
+        except tk.TclError:
+            pass
+
+    monkeypatch.setattr(fake_root, "mainloop", trigger_and_pump)
+    monkeypatch.setattr(tk, "Tk", lambda *_a, **_kw: fake_root)
+
+    app._run_tkinter()
+    assert infos == [], f"Unexpected Stress Test Complete info dialog: {infos}"
+    shown = warnings + errors
+    assert len(shown) == 1
+    title, msg = shown[0]
+    assert "incomplete" in title.lower()
+    assert "INCOMPLETE" in msg
+    assert "NOT PASSED" in msg
+
+
+
