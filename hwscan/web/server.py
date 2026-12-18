@@ -11,7 +11,7 @@ import logging
 from collections import defaultdict
 from typing import Optional, Dict, List
 from http.server import HTTPServer, BaseHTTPRequestHandler
-from urllib.parse import urlparse, parse_qs, quote
+from urllib.parse import urlparse, parse_qs
 
 logger = logging.getLogger(__name__)
 
@@ -272,8 +272,8 @@ PORTAL_HTML = """<!DOCTYPE html>
                     <p style="color: var(--text-dim); font-size: 0.9rem;">Real-time scan from host: <strong>{{HOSTNAME}}</strong></p>
                 </div>
                 <div class="btn-group">
-                    <a href="/export/html{{EXPORT_TOKEN_QUERY}}" class="btn-action">📄 Full HTML Report</a>
-                    <a href="/export/json{{EXPORT_TOKEN_QUERY}}" class="btn-action">💾 JSON API</a>
+                    <button type="button" onclick="downloadExport('/export/html', 'hardware-report.html')" class="btn-action" style="cursor: pointer;">📄 Full HTML Report</button>
+                    <button type="button" onclick="downloadExport('/export/json', 'hardware-report.json')" class="btn-action" style="cursor: pointer;">💾 JSON API</button>
                     <button onclick="refreshScan()" class="btn-action" style="cursor: pointer;">🔄 Refresh</button>
                 </div>
             </div>
@@ -338,6 +338,34 @@ PORTAL_HTML = """<!DOCTYPE html>
                 banner.innerHTML = `<span>🌐 Select your operating system below</span>`;
             }
         })();
+
+        async function downloadExport(endpoint, fallbackFilename) {
+            const headers = {};
+            if (window.AUTH_TOKEN) {
+                headers["Authorization"] = "Bearer " + window.AUTH_TOKEN;
+            }
+            const response = await fetch(endpoint, { method: "GET", headers });
+            if (!response.ok) {
+                alert("Export download failed (HTTP " + response.status + ")");
+                return;
+            }
+            const blob = await response.blob();
+            let filename = fallbackFilename;
+            const disposition = response.headers.get("Content-Disposition") || "";
+            const match = disposition.match(/filename="?([^";]+)"?/i);
+            if (match && match[1]) {
+                filename = match[1];
+            }
+            const blobUrl = URL.createObjectURL(blob);
+            const link = document.createElement("a");
+            link.href = blobUrl;
+            link.download = filename;
+            link.style.display = "none";
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+        }
 
         function refreshScan() {
             const url = new URL(window.location.href);
@@ -528,11 +556,6 @@ class HardwareServerHandler(BaseHTTPRequestHandler):
         force_refresh = query.get("refresh", [""])[0] in ("1", "true")
         report = self.engine.run_full_scan(force=force_refresh, ttl_seconds=5.0)
         html = PORTAL_HTML
-        if self.auth_token:
-            token_query = f"?token={quote(self.auth_token, safe='')}"
-            html = html.replace("{{EXPORT_TOKEN_QUERY}}", html_lib.escape(token_query, quote=True))
-        else:
-            html = html.replace("{{EXPORT_TOKEN_QUERY}}", "")
 
         html = html.replace("{{HOSTNAME}}", html_lib.escape(report.system.hostname))
         html = html.replace("{{OS_NAME}}", html_lib.escape(f"{report.system.os_name} ({report.system.os_arch})"))

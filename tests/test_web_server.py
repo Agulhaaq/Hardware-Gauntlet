@@ -97,11 +97,13 @@ def test_web_server_method_not_allowed(running_server):
     assert exc_info.value.headers.get("X-Content-Type-Options") == "nosniff"
 
 
-def test_web_portal_export_links_keep_token_and_drop_piped_install_commands(running_server):
+def test_web_portal_exports_use_fetch_bearer_and_no_token_urls(running_server):
+    """Export controls must use fetch + Authorization Bearer header and never embed ?token= or token in any URL."""
     import re
     from urllib.parse import quote
 
     special_token = "tok+a/b=c"
+    encoded_token = quote(special_token, safe="")
     prev_token = HardwareServerHandler.auth_token
     HardwareServerHandler.auth_token = special_token
     try:
@@ -110,28 +112,47 @@ def test_web_portal_export_links_keep_token_and_drop_piped_install_commands(runn
                 req = urllib.request.Request(f"{running_server}/")
                 req.add_header("Authorization", f"Bearer {special_token}")
             else:
-                req = urllib.request.Request(f"{running_server}/?token={quote(special_token, safe='')}")
+                req = urllib.request.Request(f"{running_server}/?token={encoded_token}")
             req.add_header("Host", "custom-host:9999")
 
             with urllib.request.urlopen(req) as resp:
                 assert resp.status == 200
                 html = resp.read().decode("utf-8")
 
-            # Export links must carry the URL-encoded token and resolve directly with 200 OK
-            html_match = re.search(r'href="(/export/html[^"]*)"', html)
-            json_match = re.search(r'href="(/export/json[^"]*)"', html)
-            assert html_match is not None, f"Missing /export/html href ({auth_mode})"
-            assert json_match is not None, f"Missing /export/json href ({auth_mode})"
-            expected_qs = f"?token={quote(special_token, safe='')}"
-            assert html_match.group(1) == f"/export/html{expected_qs}"
-            assert json_match.group(1) == f"/export/json{expected_qs}"
+            # No URL or query string anywhere in the served HTML may contain ?token= or the token itself
+            assert "?token=" not in html, f"Found ?token= query parameter in served HTML ({auth_mode})"
+            url_attr_values = re.findall(r'(?:href|src|action)=["\']([^"\']*)["\']', html, flags=re.IGNORECASE)
+            raw_urls = re.findall(r'https?://[^\s"\'<>]+', html, flags=re.IGNORECASE)
+            for candidate_url in url_attr_values + raw_urls:
+                assert special_token not in candidate_url, f"Raw token found in URL: {candidate_url}"
+                assert encoded_token not in candidate_url, f"Encoded token found in URL: {candidate_url}"
 
-            with urllib.request.urlopen(f"{running_server}{html_match.group(1)}") as exp_html:
-                assert exp_html.status == 200
-            with urllib.request.urlopen(f"{running_server}{json_match.group(1)}") as exp_json:
-                assert exp_json.status == 200
+            # Export triggers must download via fetch() + Authorization: Bearer + Blob save
+            assert "downloadExport('/export/html'" in html
+            assert "downloadExport('/export/json'" in html
+            assert "fetch(" in html
+            assert "Authorization" in html
+            assert "Bearer " in html
+            assert "createObjectURL" in html
+            assert ".download" in html
 
-            # Host-derived curl|bash and irm|iex install commands must be gone; direct links remain
+            # Direct export endpoints must reject unauthenticated calls and succeed with Bearer header
+            for endpoint, expected_ext in (("/export/html", ".html"), ("/export/json", ".json")):
+                with pytest.raises(urllib.error.HTTPError) as unauth_exc:
+                    urllib.request.urlopen(f"{running_server}{endpoint}")
+                assert unauth_exc.value.code == 401
+
+                bearer_req = urllib.request.Request(f"{running_server}{endpoint}")
+                bearer_req.add_header("Authorization", f"Bearer {special_token}")
+                with urllib.request.urlopen(bearer_req) as exp_resp:
+                    assert exp_resp.status == 200
+                    disp = exp_resp.headers.get("Content-Disposition", "")
+                    assert "attachment;" in disp
+                    assert expected_ext in disp
+                    body = exp_resp.read().decode("utf-8")
+                    assert len(body) > 0
+
+            # Host-derived curl|bash and irm|iex install commands must remain removed
             assert "| iex" not in html
             assert "| bash" not in html
             assert "curl -fsSL" not in html
